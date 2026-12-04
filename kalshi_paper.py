@@ -296,12 +296,28 @@ def scan_allno(db, ev, act, t, alerts):
                   t, note, locked=locked)
 
 
+ABOVE_WORDS = re.compile(r"\b(above|greater than|more than|at least|or more|or higher|exceed\w*|over)\b", re.I)
+BELOW_WORDS = re.compile(r"\b(below|less than|fewer than|under|at most|or less|or fewer|or lower)\b", re.I)
+
+
+def ladder_direction_ok(kind, m):
+    """Only trust a ladder when the rules say which way it runs, and the strike isn't a year
+    ("by 2025" vs "by 2030" runs the opposite way from "above 100" vs "above 110")."""
+    strike = m["floor"] if kind == "above" else m["cap"]
+    if isinstance(strike, (int, float)) and 1900 <= strike <= 2100 and float(strike).is_integer():
+        return False
+    words = ABOVE_WORDS if kind == "above" else BELOW_WORDS
+    other = BELOW_WORDS if kind == "above" else ABOVE_WORDS
+    return bool(words.search(m["rules"])) and not other.search(m["rules"])
+
+
 def scan_ladder(db, ev, act, t, alerts):
     for kind, types, attr in (("above", ("greater", "greater_or_equal"), "floor"),
                               ("below", ("less", "less_or_equal"), "cap")):
         groups = {}
         for m in act:
-            if m["strike_type"] in types and m[attr] is not None and m["rules"]:
+            if (m["strike_type"] in types and m[attr] is not None and m["rules"]
+                    and ladder_direction_ok(kind, m)):
                 groups.setdefault(same_question(m), []).append(m)
         for rungs in groups.values():
             rungs.sort(key=lambda m: m[attr])
