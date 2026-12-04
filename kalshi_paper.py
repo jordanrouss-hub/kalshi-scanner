@@ -43,6 +43,9 @@ DB_PATH = "kalshi_paper.db"
 
 CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
+    # max open dollars per strategy, so one strategy can't use up the whole bankroll
+    budgets=dict(arb_allno=150, arb_ladder=150, pick=100, longshot=200, thin=150,
+                 news_follow=125, news_fade=125),
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -212,6 +215,10 @@ def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
     cost = sum(l["price"] * l["qty"] + fee(rate, l["price"], l["qty"]) for l in legs)
     if cost > cash_available(db):
         return None  # out of paper money until something settles
+    in_use = db.execute("SELECT COALESCE(SUM(cost),0) FROM positions WHERE strategy=? AND status='open'",
+                        (strategy,)).fetchone()[0]
+    if in_use + cost > CFG["budgets"].get(strategy, CFG["bankroll"]):
+        return None  # this strategy's slice is fully invested
     db.execute("INSERT INTO positions(strategy,key,opened,legs,cost,locked,status,note,category)"
                " VALUES(?,?,?,?,?,?,'open',?,?)",
                (strategy, key, t.isoformat(), json.dumps(legs), round(cost, 4), locked, note,
