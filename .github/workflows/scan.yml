@@ -1,0 +1,44 @@
+name: Kalshi paper scan
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # every 10 minutes (GitHub sometimes runs late)
+  workflow_dispatch:          # "Run workflow" button for a manual scan
+
+concurrency:
+  group: kalshi-scan
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load saved results
+        run: |
+          if git fetch --depth=1 origin data 2>/dev/null; then
+            git show origin/data:kalshi_paper.db > kalshi_paper.db
+          else
+            echo "First run, starting fresh"
+          fi
+
+      - name: Scan Kalshi
+        run: python3 kalshi_paper.py run
+
+      - name: Build report
+        run: python3 kalshi_paper.py report --out REPORT.md
+
+      - name: Save results to the data branch
+        run: |
+          mkdir -p /tmp/out && cp kalshi_paper.db REPORT.md /tmp/out/
+          cd /tmp/out
+          git init -q -b data
+          git add .
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data

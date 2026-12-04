@@ -1,0 +1,600 @@
+#!/usr/bin/env python3
+"""
+Kalshi paper-trading scanner. Paper mode only: it never places real orders
+and never needs your API key. It reads Kalshi's public market data, records
+the trades each strategy WOULD make, then checks how they settle.
+
+Strategies
+  1. arb_allno   Mutually exclusive events: buy NO on every outcome.
+                 At most one can win, so N legs pay at least N-1. Guaranteed.
+  1. arb_ladder  Strike ladders priced out of order ("above 110" costs more
+                 than "above 100"). Two legs, pays at least $1. Guaranteed.
+  2. review      Near-certain markets closing within 3 days, saved with their
+                 rules text for you to read. Tracks how often favorites lose.
+                 Paper-trade your own reads with:  pick TICKER yes|no
+  3. longshot    Buy NO on contracts priced 5 cents or less, closing soon.
+  4. thin        Wide-spread, low-volume markets: rest a bid 1 cent above the
+                 best bid on each side; counts as filled if a later trade hits it.
+  5. news_follow / news_fade   After a 15+ cent move between scans, buy in the
+                 direction of the move (follow) and against it (fade).
+
+Usage
+  python3 kalshi_paper.py loop             # scan every 5 minutes until Ctrl-C
+  python3 kalshi_paper.py run              # one scan
+  python3 kalshi_paper.py report           # results so far
+  python3 kalshi_paper.py review           # markets for you to read
+  python3 kalshi_paper.py pick TICKER no   # paper-trade your own read
+Optional phone alerts on new arbs: add  --ntfy your-secret-topic-name
+"""
+import argparse
+import json
+import math
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+API = "https://api.elections.kalshi.com/trade-api/v2"
+DB_PATH = "kalshi_paper.db"
+
+CFG = dict(
+    taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
+    maker_fee=0.0175,      # used for resting bids (conservative)
+    arb_max_cost=50.0,     # max dollars per arb
+    arb_min_profit=0.10,   # min locked profit in dollars after fees
+    arb_min_roi=0.003,     # min locked profit as share of cost
+    bet_size=20.0,         # dollars per non-arb paper trade
+    longshot_max_yes=0.05, longshot_days=14, longshot_min_vol24=50,
+    review_days=3, review_min_vol24=100, review_extreme=0.10,
+    thin_min_spread=0.08, thin_max_vol24=50, thin_days=30,
+    thin_mid_lo=0.15, thin_mid_hi=0.85, thin_bid_hours=24,
+    news_move=0.15, news_min_vol24=200, news_max_spread=0.04,
+)
+
+# ---------------------------------------------------------------- helpers
+
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def fee(rate, p, qty):
+    if qty <= 0:
+        return 0.0
+    return math.ceil(rate * qty * p * (1 - p) * 100 - 1e-9) / 100
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def parse_ts(s):
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def days_until(s, t):
+    ts = parse_ts(s)
+    return (ts - t).total_seconds() / 86400 if ts else 9999.0
+
+
+def http_get(path, params=None):
+    url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, headers={"Accept": "application/json",
+                                               "User-Agent": "kalshi-paper/1.0"})
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 429 or e.code >= 500:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+        except urllib.error.URLError:
+            time.sleep(2 ** attempt)
+    raise RuntimeError("Kalshi API unreachable: " + url)
+
+
+GET = http_get  # swapped out in tests
+
+
+def fetch_events():
+    events, cursor = [], ""
+    while True:
+        p = {"status": "open", "with_nested_markets": "true", "limit": 200}
+        if cursor:
+            p["cursor"] = cursor
+        d = GET("/events", p)
+        batch = d.get("events") or []
+        events += batch
+        cursor = d.get("cursor") or ""
+        if not cursor or not batch:
+            return events
+        time.sleep(0.15)
+
+
+def norm(m, ev, cats=None):
+    return dict(
+        category=(cats or {}).get(ev.get("series_ticker", ""), "Other"),
+        ticker=m.get("ticker", ""), event=ev.get("event_ticker", ""),
+        name=(ev.get("title", "") + " | " + (m.get("yes_sub_title") or "")).strip(" |"),
+        ybid=num(m.get("yes_bid_dollars")), yask=num(m.get("yes_ask_dollars")),
+        nbid=num(m.get("no_bid_dollars")), nask=num(m.get("no_ask_dollars")),
+        ybid_sz=num(m.get("yes_bid_size_fp")), yask_sz=num(m.get("yes_ask_size_fp")),
+        last=num(m.get("last_price_dollars")), vol=num(m.get("volume_fp")),
+        vol24=num(m.get("volume_24h_fp")), close=m.get("close_time", ""),
+        status=m.get("status", ""), mtype=m.get("market_type", "binary"),
+        strike_type=m.get("strike_type"), floor=m.get("floor_strike"),
+        cap=m.get("cap_strike"), rules=(m.get("rules_primary") or "")[:800],
+    )
+
+
+def can_buy_yes(m):
+    return 0 < m["yask"] < 1 and m["yask_sz"] >= 1
+
+
+def can_buy_no(m):  # NO ask is the other side of the YES bid
+    return 0 < m["nask"] < 1 and m["ybid_sz"] >= 1
+
+
+def leg(m, side, price, qty):
+    return dict(ticker=m["ticker"], side=side, price=round(price, 4), qty=int(qty),
+                close=m["close"], name=m["name"], category=m["category"])
+
+# ---------------------------------------------------------------- storage
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY, strategy TEXT, key TEXT,
+  opened TEXT, legs TEXT, cost REAL, locked REAL, status TEXT, payout REAL,
+  settled TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS bids(id INTEGER PRIMARY KEY, key TEXT, ticker TEXT, side TEXT,
+  price REAL, qty INTEGER, placed TEXT, vol0 REAL, close TEXT, name TEXT, status TEXT,
+  category TEXT);
+CREATE TABLE IF NOT EXISTS detections(key TEXT PRIMARY KEY, strategy TEXT, first_seen TEXT,
+  last_seen TEXT, cycles INTEGER, best_profit REAL, note TEXT);
+CREATE TABLE IF NOT EXISTS latest(ticker TEXT PRIMARY KEY, ybid REAL, yask REAL, last REAL,
+  vol REAL, ts TEXT);
+CREATE TABLE IF NOT EXISTS review(ticker TEXT PRIMARY KEY, added TEXT, close TEXT,
+  fav_side TEXT, fav_price REAL, name TEXT, rules TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS runs(ts TEXT, events INTEGER, markets INTEGER, secs REAL);
+CREATE TABLE IF NOT EXISTS series(ticker TEXT PRIMARY KEY, category TEXT);
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+def open_db(path=DB_PATH):
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    for table in ("positions", "review"):
+        try:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN category TEXT")
+        except sqlite3.OperationalError:
+            pass  # already there
+    return db
+
+
+def load_categories(db, t):
+    """Map series ticker -> category (Sports, Politics, ...). Refreshed daily."""
+    row = db.execute("SELECT v FROM meta WHERE k='series_ts'").fetchone()
+    if not row or (t - parse_ts(row[0])).total_seconds() > 86400:
+        try:
+            series = GET("/series").get("series") or []
+            db.executemany("INSERT OR REPLACE INTO series VALUES(?,?)",
+                           [(x["ticker"], x.get("category") or "Other") for x in series if x.get("ticker")])
+            db.execute("INSERT OR REPLACE INTO meta VALUES('series_ts', ?)", (t.isoformat(),))
+            db.commit()
+        except Exception as e:
+            print("category lookup failed, continuing:", e)
+    return dict(db.execute("SELECT ticker, category FROM series"))
+
+
+def has_open(db, strategy, key):
+    return db.execute("SELECT 1 FROM positions WHERE strategy=? AND key=? AND status='open'",
+                      (strategy, key)).fetchone() is not None
+
+
+def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
+    if has_open(db, strategy, key):
+        return None
+    rate = CFG["taker_fee"] if rate is None else rate
+    cost = sum(l["price"] * l["qty"] + fee(rate, l["price"], l["qty"]) for l in legs)
+    db.execute("INSERT INTO positions(strategy,key,opened,legs,cost,locked,status,note,category)"
+               " VALUES(?,?,?,?,?,?,'open',?,?)",
+               (strategy, key, t.isoformat(), json.dumps(legs), round(cost, 4), locked, note,
+                legs[0].get("category", "Other")))
+    return cost
+
+
+def detect(db, strategy, key, profit, t, note):
+    row = db.execute("SELECT cycles, best_profit FROM detections WHERE key=?", (key,)).fetchone()
+    if row:
+        db.execute("UPDATE detections SET last_seen=?, cycles=?, best_profit=? WHERE key=?",
+                   (t.isoformat(), row[0] + 1, max(row[1], profit), key))
+        return False
+    db.execute("INSERT INTO detections VALUES(?,?,?,?,1,?,?)",
+               (key, strategy, t.isoformat(), t.isoformat(), profit, note))
+    return True
+
+# ---------------------------------------------------------------- strategy 1: guaranteed combos
+
+def arb_ok(profit, cost):
+    return profit >= CFG["arb_min_profit"] and cost > 0 and profit / cost >= CFG["arb_min_roi"]
+
+
+def scan_allno(db, ev, act, t, alerts):
+    if not ev.get("mutually_exclusive"):
+        return
+    legs_m = [m for m in act if can_buy_no(m)]
+    if len(legs_m) < 2:
+        return
+    per_set = sum(m["nask"] for m in legs_m)
+    if per_set >= len(legs_m) - 1:  # no edge even before fees
+        return
+    qty = int(min(min(m["ybid_sz"] for m in legs_m), CFG["arb_max_cost"] / per_set))
+    if qty < 1:
+        return
+    cost = sum(m["nask"] * qty + fee(CFG["taker_fee"], m["nask"], qty) for m in legs_m)
+    locked = (len(legs_m) - 1) * qty
+    profit = locked - cost
+    if not arb_ok(profit, cost):
+        return
+    key = "allno:" + ev.get("event_ticker", "")
+    note = f'{ev.get("title", "")}: NO on {len(legs_m)} outcomes x{qty}, locked +${profit:.2f}'
+    if detect(db, "arb_allno", key, profit, t, note):
+        alerts.append(note)
+    open_position(db, "arb_allno", key, [leg(m, "no", m["nask"], qty) for m in legs_m],
+                  t, note, locked=locked)
+
+
+def scan_ladder(db, ev, act, t, alerts):
+    for kind, types, attr in (("above", ("greater", "greater_or_equal"), "floor"),
+                              ("below", ("less", "less_or_equal"), "cap")):
+        rungs = sorted([m for m in act if m["strike_type"] in types and m[attr] is not None],
+                       key=lambda m: m[attr])
+        for i in range(len(rungs)):
+            for j in range(i + 1, len(rungs)):
+                lo, hi = rungs[i], rungs[j]
+                if lo[attr] >= hi[attr]:
+                    continue
+                # "above": YES on lower strike + NO on higher strike always pays >= $1
+                # "below": YES on higher strike + NO on lower strike always pays >= $1
+                y, n = (lo, hi) if kind == "above" else (hi, lo)
+                if not (can_buy_yes(y) and can_buy_no(n)):
+                    continue
+                a, b = y["yask"], n["nask"]
+                if a + b >= 1:
+                    continue
+                qty = int(min(y["yask_sz"], n["ybid_sz"], CFG["arb_max_cost"] / (a + b)))
+                if qty < 1:
+                    continue
+                cost = a * qty + b * qty + fee(CFG["taker_fee"], a, qty) + fee(CFG["taker_fee"], b, qty)
+                profit = qty - cost
+                if not arb_ok(profit, cost):
+                    continue
+                key = f'ladder:{y["ticker"]}+{n["ticker"]}'
+                note = (f'{ev.get("title", "")}: YES {y["ticker"]} @{a:.2f} + NO {n["ticker"]}'
+                        f' @{b:.2f} x{qty}, locked +${profit:.2f}')
+                if detect(db, "arb_ladder", key, profit, t, note):
+                    alerts.append(note)
+                open_position(db, "arb_ladder", key,
+                              [leg(y, "yes", a, qty), leg(n, "no", b, qty)], t, note, locked=qty)
+
+# ---------------------------------------------------------------- strategies 2-5
+
+def scan_review(db, m, t):
+    d = days_until(m["close"], t)
+    if not (0 < d <= CFG["review_days"]) or m["vol24"] < CFG["review_min_vol24"]:
+        return
+    x = CFG["review_extreme"]
+    if 0 < m["yask"] <= x:
+        fav, price = "no", m["nask"]
+    elif m["ybid"] >= 1 - x:
+        fav, price = "yes", m["yask"] if m["yask"] > 0 else m["ybid"]
+    else:
+        return
+    db.execute("INSERT OR IGNORE INTO review(ticker,added,close,fav_side,fav_price,name,rules,category)"
+               " VALUES(?,?,?,?,?,?,?,?)",
+               (m["ticker"], t.isoformat(), m["close"], fav, price, m["name"], m["rules"], m["category"]))
+
+
+def scan_longshot(db, m, t):
+    d = days_until(m["close"], t)
+    if not (0 < m["yask"] <= CFG["longshot_max_yes"] and m["ybid"] >= 0.01):
+        return
+    if not (0 < d <= CFG["longshot_days"]) or m["vol24"] < CFG["longshot_min_vol24"]:
+        return
+    if not can_buy_no(m):
+        return
+    qty = int(min(CFG["bet_size"] / m["nask"], m["ybid_sz"]))
+    if qty >= 1:
+        open_position(db, "longshot", m["ticker"], [leg(m, "no", m["nask"], qty)], t,
+                      f'NO @{m["nask"]:.2f} (YES ask {m["yask"]:.2f})')
+
+
+def scan_thin(db, m, t):
+    if not (m["ybid"] > 0 and 0 < m["yask"] < 1):
+        return
+    spread = m["yask"] - m["ybid"]
+    mid = (m["yask"] + m["ybid"]) / 2
+    d = days_until(m["close"], t)
+    if spread < CFG["thin_min_spread"] or m["vol24"] > CFG["thin_max_vol24"]:
+        return
+    if not (0 < d <= CFG["thin_days"] and CFG["thin_mid_lo"] <= mid <= CFG["thin_mid_hi"]):
+        return
+    for side, best_bid in (("yes", m["ybid"]), ("no", 1 - m["yask"])):
+        price = round(best_bid + 0.01, 2)
+        key = f'{m["ticker"]}:{side}'
+        if has_open(db, "thin", key):
+            continue
+        if db.execute("SELECT 1 FROM bids WHERE key=? AND status='resting'", (key,)).fetchone():
+            continue
+        qty = int(CFG["bet_size"] / price)
+        db.execute("INSERT INTO bids(key,ticker,side,price,qty,placed,vol0,close,name,status,category)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,'resting',?)",
+                   (key, m["ticker"], side, price, qty, t.isoformat(), m["vol"], m["close"], m["name"],
+                    m["category"]))
+
+
+def fill_bids(db, by_ticker, t):
+    rows = db.execute("SELECT id,key,ticker,side,price,qty,placed,vol0,close,name,category FROM bids"
+                      " WHERE status='resting'").fetchall()
+    for bid_id, key, tk, side, price, qty, placed, vol0, close, name, cat in rows:
+        m = by_ticker.get(tk)
+        age_h = (t - parse_ts(placed)).total_seconds() / 3600
+        if m is None or m["status"] != "active" or age_h > CFG["thin_bid_hours"]:
+            db.execute("UPDATE bids SET status='expired' WHERE id=?", (bid_id,))
+            continue
+        traded = m["vol"] > vol0
+        hit = m["last"] <= price if side == "yes" else (1 - m["last"]) <= price
+        if traded and hit:
+            open_position(db, "thin", key,
+                          [dict(ticker=tk, side=side, price=price, qty=qty, close=close, name=name,
+                                category=cat or "Other")],
+                          t, f"resting {side.upper()} bid @{price:.2f} filled", rate=CFG["maker_fee"])
+            db.execute("UPDATE bids SET status='filled' WHERE id=?", (bid_id,))
+
+
+def scan_news(db, m, prev, t):
+    p = prev.get(m["ticker"])
+    if not p or not (m["ybid"] > 0 and 0 < m["yask"] < 1 and p[0] > 0 and 0 < p[1] < 1):
+        return
+    move = (m["ybid"] + m["yask"]) / 2 - (p[0] + p[1]) / 2
+    if abs(move) < CFG["news_move"] or m["vol24"] < CFG["news_min_vol24"]:
+        return
+    if m["yask"] - m["ybid"] > CFG["news_max_spread"]:
+        return
+    up = move > 0
+    note = f"moved {move:+.2f} since last scan"
+    for strat, side in (("news_follow", "yes" if up else "no"), ("news_fade", "no" if up else "yes")):
+        price, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
+        qty = int(min(CFG["bet_size"] / price, size))
+        if qty >= 1:
+            open_position(db, strat, m["ticker"], [leg(m, side, price, qty)], t, note)
+
+# ---------------------------------------------------------------- settlement
+
+def settle(db, t):
+    pos = db.execute("SELECT id, legs, cost FROM positions WHERE status='open'").fetchall()
+    rev = db.execute("SELECT ticker, close FROM review WHERE result IS NULL").fetchall()
+    due = set()
+    for _, legs, _ in pos:
+        for l in json.loads(legs):
+            if days_until(l["close"], t) <= 0:
+                due.add(l["ticker"])
+    due |= {tk for tk, close in rev if days_until(close, t) <= 0}
+    if not due:
+        return 0
+    results, due = {}, sorted(due)
+    for i in range(0, len(due), 50):
+        d = GET("/markets", {"tickers": ",".join(due[i:i + 50]), "limit": 100})
+        for m in d.get("markets") or []:
+            results[m["ticker"]] = (m.get("status", ""), m.get("result") or "")
+        time.sleep(0.15)
+    n = 0
+    for pid, legs, cost in pos:
+        legs = json.loads(legs)
+        payout, done = 0.0, True
+        for l in legs:
+            status, result = results.get(l["ticker"], ("", ""))
+            if result in ("yes", "no"):
+                payout += l["qty"] if result == l["side"] else 0
+            elif status in ("finalized", "settled") and not result:
+                payout += l["price"] * l["qty"]  # voided market: treat as refund
+            else:
+                done = False
+        if done:
+            db.execute("UPDATE positions SET status='settled', payout=?, settled=? WHERE id=?",
+                       (payout, t.isoformat(), pid))
+            n += 1
+    for tk, _ in rev:
+        _, result = results.get(tk, ("", ""))
+        if result in ("yes", "no"):
+            db.execute("UPDATE review SET result=? WHERE ticker=?", (result, tk))
+    return n
+
+# ---------------------------------------------------------------- cycle
+
+def cycle(db, events, t, ntfy=None):
+    # only compare against recent prices, so a sleeping laptop doesn't look like breaking news
+    cutoff = (t - timedelta(minutes=30)).isoformat()
+    cats = load_categories(db, t)
+    prev = {r[0]: (r[1], r[2]) for r in
+            db.execute("SELECT ticker, ybid, yask FROM latest WHERE ts >= ?", (cutoff,))}
+    alerts, everything = [], []
+    for ev in events:
+        mk = [norm(m, ev, cats) for m in ev.get("markets") or []]
+        act = [m for m in mk if m["status"] == "active" and m["mtype"] == "binary"]
+        scan_allno(db, ev, act, t, alerts)
+        scan_ladder(db, ev, act, t, alerts)
+        for m in act:
+            scan_review(db, m, t)
+            scan_longshot(db, m, t)
+            scan_thin(db, m, t)
+            scan_news(db, m, prev, t)
+        everything += mk
+    fill_bids(db, {m["ticker"]: m for m in everything}, t)
+    db.executemany("INSERT OR REPLACE INTO latest VALUES(?,?,?,?,?,?)",
+                   [(m["ticker"], m["ybid"], m["yask"], m["last"], m["vol"], t.isoformat())
+                    for m in everything])
+    db.commit()
+    settled = settle(db, t)
+    db.commit()
+    if ntfy and alerts:
+        try:
+            body = "\n".join(alerts[:5]).encode()
+            urllib.request.urlopen(urllib.request.Request(
+                "https://ntfy.sh/" + ntfy, data=body, headers={"Title": "Kalshi arb (paper)"}), timeout=10)
+        except Exception as e:  # alerts are best-effort
+            print("ntfy failed:", e)
+    return len(everything), len(alerts), settled
+
+
+def run_once(db, ntfy=None):
+    start = time.time()
+    t = utcnow()
+    events = fetch_events()
+    n, a, s = cycle(db, events, t, ntfy)
+    secs = time.time() - start
+    db.execute("INSERT INTO runs VALUES(?,?,?,?)", (t.isoformat(), len(events), n, secs))
+    db.commit()
+    stamp = t.astimezone().strftime("%a %I:%M %p")
+    print(f"[{stamp}] {len(events)} events, {n} markets, {a} new arbs, {s} settled ({secs:.0f}s)")
+
+# ---------------------------------------------------------------- reports
+
+LABELS = {
+    "arb_allno": "1a Guaranteed: all-NO", "arb_ladder": "1b Guaranteed: ladder",
+    "pick": "2  Your rule-reading picks", "longshot": "3  Longshot NO",
+    "thin": "4  Thin-market bids", "news_follow": "5a News: follow move",
+    "news_fade": "5b News: fade move",
+}
+
+
+def _row(label, rows):
+    settled = [r for r in rows if r[0] == "settled"]
+    pnl = sum(r[2] - r[1] for r in settled)
+    spent = sum(r[1] for r in settled)
+    won = sum(1 for r in settled if r[2] > r[1])
+    open_cost = sum(r[1] for r in rows if r[0] == "open")
+    roi = f"{pnl / spent:+.1%}" if spent else "-"
+    line = f"{label:28}{len(rows):>7}{len(settled):>8}{won:>6}{pnl:>+10.2f}{roi:>8}{open_cost:>9.2f}"
+    return line, pnl
+
+
+def report(db, out=None):
+    lines = []
+    p = lines.append
+    first = db.execute("SELECT MIN(ts), MAX(ts), COUNT(*) FROM runs").fetchone()
+    p(f"Kalshi paper results: {first[2]} scans, {first[0] or 'n/a'} to {first[1] or 'n/a'} (UTC)")
+    p("")
+    head = f'{"Strategy":28}{"Trades":>7}{"Settled":>8}{"Won":>6}{"P&L":>10}{"ROI":>8}{"Open $":>9}'
+    p(head)
+    total = 0.0
+    for strat, label in LABELS.items():
+        rows = db.execute("SELECT status, cost, payout FROM positions WHERE strategy=?",
+                          (strat,)).fetchall()
+        line, pnl = _row(label, rows)
+        total += pnl
+        p(line)
+    locked = db.execute("SELECT COALESCE(SUM(locked-cost),0) FROM positions WHERE status='open'"
+                        " AND locked IS NOT NULL").fetchone()[0]
+    p("")
+    p(f"Realized P&L: ${total:+.2f}   Locked-in from open arbs: ${locked:+.2f}")
+    det = db.execute("SELECT COUNT(*), AVG(cycles), MAX(cycles) FROM detections").fetchone()
+    if det[0]:
+        p(f"Arb gaps seen: {det[0]} (avg {det[1]:.1f} scans open, max {det[2]})."
+          " 1 scan means it closed before the next scan.")
+    rv = db.execute("SELECT COUNT(*), SUM(result IS NOT NULL),"
+                    " SUM(result IS NOT NULL AND result<>fav_side) FROM review").fetchone()
+    if rv[0]:
+        p(f"Review queue: {rv[0]} near-certain markets tracked, {rv[1] or 0} settled,"
+          f" {rv[2] or 0} favorites lost.")
+    p("")
+    p("By category")
+    p(head)
+    for strat, label in LABELS.items():
+        cats = db.execute("SELECT COALESCE(category,'Other'), COUNT(*) FROM positions"
+                          " WHERE strategy=? GROUP BY 1 ORDER BY 2 DESC", (strat,)).fetchall()
+        for cat, _ in cats:
+            rows = db.execute("SELECT status, cost, payout FROM positions WHERE strategy=?"
+                              " AND COALESCE(category,'Other')=?", (strat, cat)).fetchall()
+            p(_row(f"{label[:14]} / {cat}"[:27], rows)[0])
+    p("")
+    p("Paper fills assume you get the posted price instantly. Real results will be worse.")
+    text = "\n".join(lines)
+    print(text)
+    if out:
+        with open(out, "w") as fh:
+            fh.write("```\n" + text + "\n```\n")
+
+
+def review(db, limit=15):
+    rows = db.execute("SELECT ticker, close, fav_side, fav_price, name, rules FROM review"
+                      " WHERE result IS NULL ORDER BY close LIMIT ?", (limit,)).fetchall()
+    if not rows:
+        print("Nothing in the review queue yet.")
+    for tk, close, fav, price, name, rules in rows:
+        print(f"{tk}  closes {close}\n  {name}\n  Market favors {fav.upper()} @{price:.2f}"
+              f"\n  Rules: {rules}\n")
+    print("If the rules point the other way:  python3 kalshi_paper.py pick TICKER yes|no")
+
+
+def pick(db, ticker, side, dollars):
+    m = GET(f"/markets/{ticker}").get("market") or {}
+    mm = norm(m, {"event_ticker": m.get("event_ticker", ""), "title": ""})
+    price = mm["yask"] if side == "yes" else mm["nask"]
+    if not 0 < price < 1:
+        sys.exit("No price available on that side right now.")
+    qty = int(dollars / price)
+    cost = open_position(db, "pick", f"{ticker}:{side}", [leg(mm, side, price, qty)], utcnow(),
+                         "your pick")
+    db.commit()
+    print(f"Paper bought {qty} {side.upper()} {ticker} @{price:.2f}" if cost else "Already holding that pick.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Kalshi paper-trading scanner")
+    ap.add_argument("cmd", choices=["run", "loop", "report", "review", "pick"])
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--minutes", type=float, default=5)
+    ap.add_argument("--ntfy", help="ntfy.sh topic for phone alerts on new arbs")
+    ap.add_argument("--dollars", type=float, default=20)
+    ap.add_argument("--db", default=DB_PATH)
+    ap.add_argument("--out", help="also save the report to this file")
+    a = ap.parse_args()
+    db = open_db(a.db)
+    if a.cmd == "run":
+        run_once(db, a.ntfy)
+    elif a.cmd == "loop":
+        print(f"Scanning every {a.minutes:g} minutes. Ctrl-C to stop.")
+        while True:
+            try:
+                run_once(db, a.ntfy)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                print("scan failed, retrying next round:", e)
+            time.sleep(a.minutes * 60)
+    elif a.cmd == "report":
+        report(db, a.out)
+    elif a.cmd == "review":
+        review(db)
+    elif a.cmd == "pick":
+        if len(a.args) != 2 or a.args[1] not in ("yes", "no"):
+            sys.exit("Usage: pick TICKER yes|no [--dollars 20]")
+        pick(db, a.args[0].upper(), a.args[1], a.dollars)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nStopped.")
