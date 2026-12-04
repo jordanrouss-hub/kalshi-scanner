@@ -2,8 +2,8 @@ name: Kalshi paper scan
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # every 10 minutes (GitHub sometimes runs late)
-  workflow_dispatch:          # "Run workflow" button for a manual scan
+    - cron: "0 * * * *"   # start one job per hour; it scans every 5 minutes inside itself
+  workflow_dispatch:      # "Run workflow" button to start right away
 
 concurrency:
   group: kalshi-scan
@@ -15,32 +15,45 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 70
+    env:
+      DB: kalshi_v4.db
     steps:
       - uses: actions/checkout@v4
 
       - name: Load saved results
         run: |
           if git fetch --depth=1 origin data 2>/dev/null; then
-            git show origin/data:kalshi_v4.db > kalshi_v4.db 2>/dev/null || rm -f kalshi_v4.db
+            git show origin/data:$DB > $DB 2>/dev/null || rm -f $DB
           else
             echo "First run, starting fresh"
           fi
 
-      - name: Scan Kalshi
-        run: python3 kalshi_paper.py run --db kalshi_v4.db
-
-      - name: Build report and dashboard
+      - name: Scan every 5 minutes for about an hour
         run: |
-          python3 kalshi_paper.py report --db kalshi_v4.db --out REPORT.md
-          python3 kalshi_paper.py dashboard --db kalshi_v4.db --out index.html
-
-      - name: Save results to the data branch
-        run: |
-          mkdir -p /tmp/out && cp kalshi_v4.db REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
-          cd /tmp/out
-          git init -q -b data
-          git add .
-          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
-            commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
+          save() {
+            python3 kalshi_paper.py report --db $DB --out REPORT.md > /dev/null
+            python3 kalshi_paper.py dashboard --db $DB --out index.html
+            rm -rf /tmp/out && mkdir -p /tmp/out
+            cp $DB REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
+            (cd /tmp/out && git init -q -b data && git add . &&
+             git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+               commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)" &&
+             git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data) \
+              || echo "save failed, will retry next round"
+          }
+          end=$(( $(date +%s) + 52*60 ))
+          n=0
+          while [ $(date +%s) -lt $end ]; do
+            start=$(date +%s)
+            python3 kalshi_paper.py run --db $DB || echo "scan failed, retrying next round"
+            n=$((n+1))
+            # publish every other scan (about every 10 min) to stay under GitHub Pages' build limit
+            if [ $((n % 2)) -eq 0 ]; then save; fi
+            left=$(( 300 - ($(date +%s) - start) ))
+            if [ $left -gt 0 ]; then
+              if [ $(( $(date +%s) + left )) -ge $end ]; then break; fi
+              sleep $left
+            fi
+          done
+          save
