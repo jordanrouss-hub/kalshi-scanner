@@ -29,6 +29,7 @@ Optional phone alerts on new arbs: add  --ntfy your-secret-topic-name
 import argparse
 import json
 import math
+import re
 import sqlite3
 import sys
 import time
@@ -47,6 +48,7 @@ CFG = dict(
     arb_max_cost=50.0,     # max dollars per arb
     arb_min_profit=0.10,   # min locked profit in dollars after fees
     arb_min_roi=0.003,     # min locked profit as share of cost
+    arb_max_roi=0.25,      # bigger "guaranteed" gaps are almost always a data mismatch: skip
     bet_size=20.0,         # dollars per non-arb paper trade
     longshot_max_yes=0.05, longshot_days=14, longshot_min_vol24=50,
     review_days=3, review_min_vol24=100, review_extreme=0.10,
@@ -253,7 +255,13 @@ def detect(db, strategy, key, profit, t, note):
 # ---------------------------------------------------------------- strategy 1: guaranteed combos
 
 def arb_ok(profit, cost):
-    return profit >= CFG["arb_min_profit"] and cost > 0 and profit / cost >= CFG["arb_min_roi"]
+    return (profit >= CFG["arb_min_profit"] and cost > 0
+            and CFG["arb_min_roi"] <= profit / cost <= CFG["arb_max_roi"])
+
+
+def same_question(m):
+    """Rules text with numbers blanked: rungs of one ladder match, different players/teams don't."""
+    return re.sub(r"\d+(?:[.,]\d+)?", "#", m["rules"]).strip()
 
 
 def scan_allno(db, ev, act, t, alerts):
@@ -284,35 +292,43 @@ def scan_allno(db, ev, act, t, alerts):
 def scan_ladder(db, ev, act, t, alerts):
     for kind, types, attr in (("above", ("greater", "greater_or_equal"), "floor"),
                               ("below", ("less", "less_or_equal"), "cap")):
-        rungs = sorted([m for m in act if m["strike_type"] in types and m[attr] is not None],
-                       key=lambda m: m[attr])
-        for i in range(len(rungs)):
-            for j in range(i + 1, len(rungs)):
-                lo, hi = rungs[i], rungs[j]
-                if lo[attr] >= hi[attr]:
-                    continue
-                # "above": YES on lower strike + NO on higher strike always pays >= $1
-                # "below": YES on higher strike + NO on lower strike always pays >= $1
-                y, n = (lo, hi) if kind == "above" else (hi, lo)
-                if not (can_buy_yes(y) and can_buy_no(n)):
-                    continue
-                a, b = y["yask"], n["nask"]
-                if a + b >= 1:
-                    continue
-                qty = int(min(y["yask_sz"], n["ybid_sz"], CFG["arb_max_cost"] / (a + b)))
-                if qty < 1:
-                    continue
-                cost = a * qty + b * qty + fee(CFG["taker_fee"], a, qty) + fee(CFG["taker_fee"], b, qty)
-                profit = qty - cost
-                if not arb_ok(profit, cost):
-                    continue
-                key = f'ladder:{y["ticker"]}+{n["ticker"]}'
-                note = (f'{ev.get("title", "")}: YES {y["ticker"]} @{a:.2f} + NO {n["ticker"]}'
-                        f' @{b:.2f} x{qty}, locked +${profit:.2f}')
-                if detect(db, "arb_ladder", key, profit, t, note):
-                    alerts.append(note)
-                open_position(db, "arb_ladder", key,
-                              [leg(y, "yes", a, qty), leg(n, "no", b, qty)], t, note, locked=qty)
+        groups = {}
+        for m in act:
+            if m["strike_type"] in types and m[attr] is not None and m["rules"]:
+                groups.setdefault(same_question(m), []).append(m)
+        for rungs in groups.values():
+            rungs.sort(key=lambda m: m[attr])
+            scan_rungs(db, ev, rungs, kind, attr, t, alerts)
+
+
+def scan_rungs(db, ev, rungs, kind, attr, t, alerts):
+    for i in range(len(rungs)):
+        for j in range(i + 1, len(rungs)):
+            lo, hi = rungs[i], rungs[j]
+            if lo[attr] >= hi[attr]:
+                continue
+            # "above": YES on lower strike + NO on higher strike always pays >= $1
+            # "below": YES on higher strike + NO on lower strike always pays >= $1
+            y, n = (lo, hi) if kind == "above" else (hi, lo)
+            if not (can_buy_yes(y) and can_buy_no(n)):
+                continue
+            a, b = y["yask"], n["nask"]
+            if a + b >= 1:
+                continue
+            qty = int(min(y["yask_sz"], n["ybid_sz"], CFG["arb_max_cost"] / (a + b)))
+            if qty < 1:
+                continue
+            cost = a * qty + b * qty + fee(CFG["taker_fee"], a, qty) + fee(CFG["taker_fee"], b, qty)
+            profit = qty - cost
+            if not arb_ok(profit, cost):
+                continue
+            key = f'ladder:{y["ticker"]}+{n["ticker"]}'
+            note = (f'{ev.get("title", "")}: YES {y["ticker"]} @{a:.2f} + NO {n["ticker"]}'
+                    f' @{b:.2f} x{qty}, locked +${profit:.2f}')
+            if detect(db, "arb_ladder", key, profit, t, note):
+                alerts.append(note)
+            open_position(db, "arb_ladder", key,
+                          [leg(y, "yes", a, qty), leg(n, "no", b, qty)], t, note, locked=qty)
 
 # ---------------------------------------------------------------- strategies 2-5
 
