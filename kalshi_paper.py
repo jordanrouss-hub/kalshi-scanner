@@ -132,6 +132,7 @@ def norm(m, ev, cats=None):
         category=(cats or {}).get(ev.get("series_ticker", ""), "Other"),
         ticker=m.get("ticker", ""), event=ev.get("event_ticker", ""),
         name=(ev.get("title", "") + " | " + (m.get("yes_sub_title") or "")).strip(" |"),
+        sub=(m.get("yes_sub_title") or "") + " " + (m.get("subtitle") or ""),
         ybid=num(m.get("yes_bid_dollars")), yask=num(m.get("yes_ask_dollars")),
         nbid=num(m.get("no_bid_dollars")), nask=num(m.get("no_ask_dollars")),
         ybid_sz=num(m.get("yes_bid_size_fp")), yask_sz=num(m.get("yes_ask_size_fp")),
@@ -303,8 +304,12 @@ BELOW_WORDS = re.compile(r"\b(below|less than|fewer than|under|at most|or less|o
 def ladder_direction_ok(kind, m):
     """Only trust a ladder when the rules say which way it runs, and the strike isn't a year
     ("by 2025" vs "by 2030" runs the opposite way from "above 100" vs "above 110")."""
-    strike = m["floor"] if kind == "above" else m["cap"]
-    if isinstance(strike, (int, float)) and 1900 <= strike <= 2100 and float(strike).is_integer():
+    strike = num(m["floor"] if kind == "above" else m["cap"])
+    if 1900 <= strike <= 2100 and float(strike).is_integer():
+        return False
+    # deadline ladders ("By 2025", "before March") run the opposite way: never treat them as ladders
+    text = m.get("sub", "") + " " + m.get("name", "")
+    if re.search(r"\b(by|before|until|through)\b", text, re.I) or re.search(r"\b(19|20)\d\d\b", m.get("sub", "")):
         return False
     words = ABOVE_WORDS if kind == "above" else BELOW_WORDS
     other = BELOW_WORDS if kind == "above" else ABOVE_WORDS
@@ -322,6 +327,21 @@ def scan_ladder(db, ev, act, t, alerts):
         for rungs in groups.values():
             rungs.sort(key=lambda m: m[attr])
             scan_rungs(db, ev, rungs, kind, attr, t, alerts)
+
+
+def void_bad_ladders(db, by_ticker):
+    """Cancel open ladder trades that no longer pass the ladder checks (refund, excluded from results)."""
+    for pid, key, legs in db.execute("SELECT id, key, legs FROM positions WHERE strategy='arb_ladder'"
+                                     " AND status='open'").fetchall():
+        for l in json.loads(legs):
+            m = by_ticker.get(l["ticker"])
+            if m is None:
+                continue
+            kind = "above" if m["strike_type"] in ("greater", "greater_or_equal") else "below"
+            if not ladder_direction_ok(kind, m):
+                db.execute("UPDATE positions SET status='void' WHERE id=?", (pid,))
+                db.execute("DELETE FROM detections WHERE key=?", (key,))
+                break
 
 
 def scan_rungs(db, ev, rungs, kind, attr, t, alerts):
@@ -506,7 +526,9 @@ def cycle(db, events, t, ntfy=None):
             scan_thin(db, m, t)
             scan_news(db, m, prev, t)
         everything += mk
-    fill_bids(db, {m["ticker"]: m for m in everything}, t)
+    by_ticker = {m["ticker"]: m for m in everything}
+    fill_bids(db, by_ticker, t)
+    void_bad_ladders(db, by_ticker)
     # keep prices only where a strategy needs them: busy markets (news moves) and anything we hold or bid on
     needed = {tk for (legs,) in db.execute("SELECT legs FROM positions WHERE status='open'")
               for tk in (l["ticker"] for l in json.loads(legs))}
@@ -547,7 +569,7 @@ def run_once(db, ntfy=None):
 
 LABELS = {
     "arb_allno": "1a Guaranteed: all-NO", "arb_ladder": "1b Guaranteed: ladder",
-    "pick": "2  Your rule-reading picks", "longshot": "3  Longshot NO",
+    "pick": "2  Your rule-reading picks", "longshot": "3  Bet against longshots",
     "thin": "4  Thin-market bids", "news_follow": "5a News: follow move",
     "news_fade": "5b News: fade move",
 }
@@ -574,7 +596,7 @@ def report(db, out=None):
     p(head)
     total = 0.0
     for strat, label in LABELS.items():
-        rows = db.execute("SELECT status, cost, payout FROM positions WHERE strategy=?",
+        rows = db.execute("SELECT status, cost, payout FROM positions WHERE strategy=? AND status<>'void'",
                           (strat,)).fetchall()
         line, pnl = _row(label, rows)
         total += pnl

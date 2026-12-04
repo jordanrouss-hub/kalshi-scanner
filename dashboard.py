@@ -83,7 +83,7 @@ def build(db, out="index.html"):
     strat_rows = []
     for strat, label in k.LABELS.items():
         r = db.execute(
-            "SELECT COUNT(*), SUM(status='settled'), SUM(status='settled' AND payout>cost),"
+            "SELECT SUM(status<>'void'), SUM(status='settled'), SUM(status='settled' AND payout>cost),"
             " COALESCE(SUM(CASE WHEN status='settled' THEN payout-cost END),0),"
             " COALESCE(SUM(CASE WHEN status='settled' THEN cost END),0),"
             " COALESCE(SUM(CASE WHEN status='open' THEN cost END),0)"
