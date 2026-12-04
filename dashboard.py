@@ -90,9 +90,16 @@ def build(db, out="index.html"):
             " FROM positions WHERE strategy=?", (strat,)).fetchone()
         n, settled, won, pnl, spent, opn = r[0], r[1] or 0, r[2] or 0, r[3], r[4], r[5]
         roi = f"{pnl / spent:+.1%}" if spent else "-"
-        strat_rows.append(f'<tr><td>{esc(label[3:])}</td><td>{n}</td><td>{settled}</td>'
-                          f'<td>{won}</td><td class="{"pos" if pnl >= 0 else "neg"}">{money(pnl, True)}</td>'
-                          f'<td>{roi}</td><td>{money(opn)}</td></tr>')
+        if strat in k.EXIT_STRATS:
+            cpnl, cn = k.cashout_pnl(db, "strategy=? AND status<>'void'", (strat,))
+            cash_td = (f'<td class="{"pos" if cpnl >= 0 else "neg"}">{money(cpnl, True)}'
+                       f'<div class="muted">{cn or 0} closed</div></td>')
+        else:
+            cash_td = '<td class="muted">n/a</td>'
+        strat_rows.append(f'<tr><td>{esc(label[3:])}</td>'
+                          f'<td class="{"pos" if pnl >= 0 else "neg"}">{money(pnl, True)}</td>{cash_td}'
+                          f'<td>{n or 0}</td><td>{settled}</td><td>{won}</td><td>{roi}</td>'
+                          f'<td>{money(opn)}</td></tr>')
 
     cat_rows = []
     for cat, strat, n, settled, pnl, spent in db.execute(
@@ -106,12 +113,15 @@ def build(db, out="index.html"):
                         f'<td class="{"pos" if pnl >= 0 else "neg"}">{money(pnl, True)}</td><td>{roi}</td></tr>')
 
     open_rows = []
-    for strat, opened, legs, cost, locked, cat in db.execute(
-            "SELECT strategy, opened, legs, cost, locked, category FROM positions"
+    for strat, opened, legs, cost, locked, cat, exr, exv in db.execute(
+            "SELECT strategy, opened, legs, cost, locked, category, exit_reason, exit_value FROM positions"
             " WHERE status='open' ORDER BY opened DESC LIMIT 200"):
         legs = json.loads(legs)
         closes = min((l["close"] for l in legs), default="")
         lock = f'<div class="pos">locked {money(locked - cost, True)}</div>' if locked else ""
+        if exr:
+            lock += (f'<div class="{"pos" if exv >= cost else "neg"}">cash-out: {esc(exr)}, '
+                     f'{money(exv - cost, True)}</div>')
         open_rows.append(f'<tr><td>{esc(when(opened))}</td><td>{esc(k.LABELS.get(strat, strat)[3:])}'
                          f'<div class="muted">{esc(cat or "")}</div></td><td>{legs_text(legs)}</td>'
                          f'<td>{money(cost)}{lock}</td><td>{esc(when(closes))}</td></tr>')
@@ -174,7 +184,9 @@ b.yes {{ color:#0969da; }} b.no {{ color:#8250df; }}
 </div>
 <div class="panel">{chart(runs, start)}</div>
 <h2>By strategy</h2>
-{table(["Strategy", "Trades", "Settled", "Won", "P&amp;L", "ROI", "Open"], strat_rows, "")}
+{table(["Strategy", "Hold P&amp;L", "Cash-out P&amp;L", "Trades", "Settled", "Won", "Hold ROI", "Open"], strat_rows, "")}
+<p class="muted">Hold = keep every bet until it settles. Cash-out = the same bets, but sold early once they could
+be sold for 99&cent; or had dropped 20&cent; below cost. Whichever column is higher over time is the better approach.</p>
 <h2>By category</h2>
 {table(["Category", "Strategy", "Trades", "Settled", "P&amp;L", "ROI"], cat_rows, "No trades yet.")}
 <h2>Open contracts</h2>

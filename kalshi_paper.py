@@ -58,7 +58,10 @@ CFG = dict(
     thin_min_spread=0.08, thin_max_vol24=50, thin_days=30,
     thin_mid_lo=0.15, thin_mid_hi=0.85, thin_bid_hours=24,
     news_move=0.15, news_min_vol24=200, news_max_spread=0.04,
+    exit_take=0.99,        # cash-out version: sell once the contract can be sold for 99 cents
+    exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
+EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade")
 
 # ---------------------------------------------------------------- helpers
 
@@ -181,7 +184,9 @@ def open_db(path=DB_PATH):
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
     for table, col in (("positions", "category TEXT"), ("review", "category TEXT"),
-                       ("runs", "equity REAL"), ("runs", "cash REAL")):
+                       ("runs", "equity REAL"), ("runs", "cash REAL"),
+                       ("positions", "exit_ts TEXT"), ("positions", "exit_value REAL"),
+                       ("positions", "exit_reason TEXT")):
         try:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         except sqlite3.OperationalError:
@@ -342,6 +347,38 @@ def void_bad_ladders(db, by_ticker):
                 db.execute("UPDATE positions SET status='void' WHERE id=?", (pid,))
                 db.execute("DELETE FROM detections WHERE key=?", (key,))
                 break
+
+
+def check_exits(db, by_ticker, t):
+    """Cash-out version: record when each single-contract trade WOULD have been sold early.
+    The trade itself still rides to settlement, so both versions can be compared on the same bets."""
+    for pid, strat, legs in db.execute(
+            "SELECT id, strategy, legs FROM positions WHERE status='open' AND exit_ts IS NULL").fetchall():
+        if strat not in EXIT_STRATS:
+            continue
+        legs = json.loads(legs)
+        if len(legs) != 1:
+            continue
+        l, m = legs[0], by_ticker.get(legs[0]["ticker"])
+        if not m:
+            continue
+        bid = m["ybid"] if l["side"] == "yes" else (1 - m["yask"] if 0 < m["yask"] < 1 else 0)
+        if bid <= 0:
+            continue
+        reason = ("take profit" if bid >= CFG["exit_take"] else
+                  "stop loss" if bid <= l["price"] - CFG["exit_stop"] else None)
+        if reason:
+            value = bid * l["qty"] - fee(CFG["taker_fee"], bid, l["qty"])
+            db.execute("UPDATE positions SET exit_ts=?, exit_value=?, exit_reason=? WHERE id=?",
+                       (t.isoformat(), round(value, 4), f"{reason} @{bid * 100:.0f}c", pid))
+
+
+def cashout_pnl(db, where, args=()):
+    """P&L if trades were sold at their exit signal (when one fired), else held to settlement."""
+    return db.execute(
+        "SELECT COALESCE(SUM(CASE WHEN exit_ts IS NOT NULL THEN exit_value-cost"
+        " WHEN status='settled' THEN payout-cost END),0),"
+        " SUM(exit_ts IS NOT NULL OR status='settled') FROM positions WHERE " + where, args).fetchone()
 
 
 def scan_rungs(db, ev, rungs, kind, attr, t, alerts):
@@ -529,6 +566,7 @@ def cycle(db, events, t, ntfy=None):
     by_ticker = {m["ticker"]: m for m in everything}
     fill_bids(db, by_ticker, t)
     void_bad_ladders(db, by_ticker)
+    check_exits(db, by_ticker, t)
     # keep prices only where a strategy needs them: busy markets (news moves) and anything we hold or bid on
     needed = {tk for (legs,) in db.execute("SELECT legs FROM positions WHERE status='open'")
               for tk in (l["ticker"] for l in json.loads(legs))}
@@ -575,7 +613,7 @@ LABELS = {
 }
 
 
-def _row(label, rows):
+def _row(label, rows, cash=None):
     settled = [r for r in rows if r[0] == "settled"]
     pnl = sum(r[2] - r[1] for r in settled)
     spent = sum(r[1] for r in settled)
@@ -583,6 +621,8 @@ def _row(label, rows):
     open_cost = sum(r[1] for r in rows if r[0] == "open")
     roi = f"{pnl / spent:+.1%}" if spent else "-"
     line = f"{label:28}{len(rows):>7}{len(settled):>8}{won:>6}{pnl:>+10.2f}{roi:>8}{open_cost:>9.2f}"
+    if cash is not None:
+        line += f"{cash:>+11.2f}"
     return line, pnl
 
 
@@ -593,12 +633,13 @@ def report(db, out=None):
     p(f"Kalshi paper results: {first[2]} scans, {first[0] or 'n/a'} to {first[1] or 'n/a'} (UTC)")
     p("")
     head = f'{"Strategy":28}{"Trades":>7}{"Settled":>8}{"Won":>6}{"P&L":>10}{"ROI":>8}{"Open $":>9}'
-    p(head)
+    p(head + f'{"Cash-out":>11}')
     total = 0.0
     for strat, label in LABELS.items():
         rows = db.execute("SELECT status, cost, payout FROM positions WHERE strategy=? AND status<>'void'",
                           (strat,)).fetchall()
-        line, pnl = _row(label, rows)
+        line, pnl = _row(label, rows, cashout_pnl(db, "strategy=? AND status<>'void'", (strat,))[0]
+                         if strat in EXIT_STRATS else None)
         total += pnl
         p(line)
     locked = db.execute("SELECT COALESCE(SUM(locked-cost),0) FROM positions WHERE status='open'"
@@ -625,6 +666,7 @@ def report(db, out=None):
                               " AND COALESCE(category,'Other')=?", (strat, cat)).fetchall()
             p(_row(f"{label[:14]} / {cat}"[:27], rows)[0])
     p("")
+    p("Cash-out = same bets, but sold early at 99c or after a 20c drop instead of held to settlement.")
     p("Paper fills assume you get the posted price instantly. Real results will be worse.")
     text = "\n".join(lines)
     print(text)
