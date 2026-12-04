@@ -22,22 +22,22 @@ jobs:
       - name: Load saved results
         run: |
           if git fetch --depth=1 origin data 2>/dev/null; then
-            git show origin/data:kalshi_paper.db > kalshi_paper.db
+            git show origin/data:kalshi_v2.db > kalshi_v2.db
           else
             echo "First run, starting fresh"
           fi
 
       - name: Scan Kalshi
-        run: python3 kalshi_paper.py run
+        run: python3 kalshi_paper.py run --db kalshi_v2.db
 
       - name: Build report and dashboard
         run: |
-          python3 kalshi_paper.py report --out REPORT.md
-          python3 kalshi_paper.py dashboard --out index.html
+          python3 kalshi_paper.py report --db kalshi_v2.db --out REPORT.md
+          python3 kalshi_paper.py dashboard --db kalshi_v2.db --out index.html
 
       - name: Save results to the data branch
         run: |
-          mkdir -p /tmp/out && cp kalshi_paper.db REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
+          mkdir -p /tmp/out && cp kalshi_v2.db REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
           cd /tmp/out
           git init -q -b data
           git add .
