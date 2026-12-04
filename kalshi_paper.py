@@ -41,6 +41,7 @@ API = "https://api.elections.kalshi.com/trade-api/v2"
 DB_PATH = "kalshi_paper.db"
 
 CFG = dict(
+    bankroll=1000.0,       # imaginary starting cash
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -173,9 +174,10 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 def open_db(path=DB_PATH):
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
-    for table in ("positions", "review"):
+    for table, col in (("positions", "category TEXT"), ("review", "category TEXT"),
+                       ("runs", "equity REAL"), ("runs", "cash REAL")):
         try:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN category TEXT")
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         except sqlite3.OperationalError:
             pass  # already there
     return db
@@ -206,11 +208,36 @@ def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
         return None
     rate = CFG["taker_fee"] if rate is None else rate
     cost = sum(l["price"] * l["qty"] + fee(rate, l["price"], l["qty"]) for l in legs)
+    if cost > cash_available(db):
+        return None  # out of paper money until something settles
     db.execute("INSERT INTO positions(strategy,key,opened,legs,cost,locked,status,note,category)"
                " VALUES(?,?,?,?,?,?,'open',?,?)",
                (strategy, key, t.isoformat(), json.dumps(legs), round(cost, 4), locked, note,
                 legs[0].get("category", "Other")))
     return cost
+
+
+def cash_available(db):
+    realized, open_cost = db.execute(
+        "SELECT COALESCE(SUM(CASE WHEN status='settled' THEN payout-cost END),0),"
+        " COALESCE(SUM(CASE WHEN status='open' THEN cost END),0) FROM positions").fetchone()
+    return CFG["bankroll"] + realized - open_cost
+
+
+def open_value(db):
+    """Open positions marked at what you could sell them for now (best bid)."""
+    marks = {r[0]: (r[1], r[2]) for r in db.execute("SELECT ticker, ybid, yask FROM latest")}
+    value = 0.0
+    for (legs,) in db.execute("SELECT legs FROM positions WHERE status='open'"):
+        for l in json.loads(legs):
+            b = marks.get(l["ticker"])
+            if b and l["side"] == "yes" and b[0] > 0:
+                value += b[0] * l["qty"]
+            elif b and l["side"] == "no" and 0 < b[1] < 1:
+                value += (1 - b[1]) * l["qty"]
+            else:
+                value += l["price"] * l["qty"]
+    return value
 
 
 def detect(db, strategy, key, profit, t, note):
@@ -463,7 +490,9 @@ def run_once(db, ntfy=None):
     events = fetch_events()
     n, a, s = cycle(db, events, t, ntfy)
     secs = time.time() - start
-    db.execute("INSERT INTO runs VALUES(?,?,?,?)", (t.isoformat(), len(events), n, secs))
+    cash = cash_available(db)
+    db.execute("INSERT INTO runs(ts,events,markets,secs,equity,cash) VALUES(?,?,?,?,?,?)",
+               (t.isoformat(), len(events), n, secs, round(cash + open_value(db), 2), round(cash, 2)))
     db.commit()
     stamp = t.astimezone().strftime("%a %I:%M %p")
     print(f"[{stamp}] {len(events)} events, {n} markets, {a} new arbs, {s} settled ({secs:.0f}s)")
@@ -562,7 +591,7 @@ def pick(db, ticker, side, dollars):
 
 def main():
     ap = argparse.ArgumentParser(description="Kalshi paper-trading scanner")
-    ap.add_argument("cmd", choices=["run", "loop", "report", "review", "pick"])
+    ap.add_argument("cmd", choices=["run", "loop", "report", "review", "pick", "dashboard"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--minutes", type=float, default=5)
     ap.add_argument("--ntfy", help="ntfy.sh topic for phone alerts on new arbs")
@@ -587,6 +616,10 @@ def main():
         report(db, a.out)
     elif a.cmd == "review":
         review(db)
+    elif a.cmd == "dashboard":
+        import dashboard
+        dashboard.build(db, a.out or "index.html")
+        print("Dashboard written to", a.out or "index.html")
     elif a.cmd == "pick":
         if len(a.args) != 2 or a.args[1] not in ("yes", "no"):
             sys.exit("Usage: pick TICKER yes|no [--dollars 20]")

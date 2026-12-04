@@ -48,3 +48,7 @@ The workflow in `.github/workflows/scan.yml` runs a scan every 10 minutes on Git
 - `REPORT.md` on the `data` branch shows the latest results, readable in the GitHub app.
 - To scan right away, go to **Actions**, then **Kalshi paper scan**, then **Run workflow**.
 - To stop it, go to **Actions**, then **Kalshi paper scan**, then the "..." menu, then **Disable workflow**.
+
+## Dashboard
+
+Turn it on once: **Settings**, then **Pages**, then under Branch pick `data` and `/ (root)`, then **Save**. The page lives at `https://jordanrouss-hub.github.io/kalshi-scanner/` and updates after every scan.
