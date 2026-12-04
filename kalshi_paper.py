@@ -53,7 +53,7 @@ CFG = dict(
     arb_min_roi=0.003,     # min locked profit as share of cost
     arb_max_roi=0.25,      # bigger "guaranteed" gaps are almost always a data mismatch: skip
     bet_size=20.0,         # dollars per non-arb paper trade
-    longshot_max_yes=0.05, longshot_days=14, longshot_min_vol24=50,
+    longshot_max_yes=0.05, longshot_days=2, longshot_min_vol24=50,
     review_days=3, review_min_vol24=100, review_extreme=0.10,
     thin_min_spread=0.08, thin_max_vol24=50, thin_days=30,
     thin_mid_lo=0.15, thin_mid_hi=0.85, thin_bid_hours=24,
@@ -470,11 +470,11 @@ def scan_news(db, m, prev, t):
 def settle(db, t):
     pos = db.execute("SELECT id, legs, cost FROM positions WHERE status='open'").fetchall()
     rev = db.execute("SELECT ticker, close FROM review WHERE result IS NULL").fetchall()
+    # check every open contract each scan: Kalshi often settles games well before the official close time
     due = set()
     for _, legs, _ in pos:
         for l in json.loads(legs):
-            if days_until(l["close"], t) <= 0:
-                due.add(l["ticker"])
+            due.add(l["ticker"])
     due |= {tk for tk, close in rev if days_until(close, t) <= 0}
     if not due:
         return 0
