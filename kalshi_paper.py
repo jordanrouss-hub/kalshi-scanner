@@ -484,9 +484,15 @@ def cycle(db, events, t, ntfy=None):
             scan_news(db, m, prev, t)
         everything += mk
     fill_bids(db, {m["ticker"]: m for m in everything}, t)
+    # keep prices only where a strategy needs them: busy markets (news moves) and anything we hold or bid on
+    needed = {tk for (legs,) in db.execute("SELECT legs FROM positions WHERE status='open'")
+              for tk in (l["ticker"] for l in json.loads(legs))}
+    needed |= {r[0] for r in db.execute("SELECT ticker FROM bids WHERE status='resting'")}
+    db.execute("DELETE FROM latest")
     db.executemany("INSERT OR REPLACE INTO latest VALUES(?,?,?,?,?,?)",
                    [(m["ticker"], m["ybid"], m["yask"], m["last"], m["vol"], t.isoformat())
-                    for m in everything])
+                    for m in everything
+                    if m["vol24"] >= CFG["news_min_vol24"] or m["ticker"] in needed])
     db.commit()
     settled = settle(db, t)
     db.commit()
@@ -511,6 +517,7 @@ def run_once(db, ntfy=None):
                (t.isoformat(), len(events), n, secs, round(cash + open_value(db), 2), round(cash, 2)))
     db.commit()
     stamp = t.astimezone().strftime("%a %I:%M %p")
+    db.execute("VACUUM")
     print(f"[{stamp}] {len(events)} events, {n} markets, {a} new arbs, {s} settled ({secs:.0f}s)")
 
 # ---------------------------------------------------------------- reports
