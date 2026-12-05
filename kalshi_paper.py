@@ -146,6 +146,12 @@ def refine_category(cat, title, ticker=""):
     return cat
 
 
+def game_key(ticker_or_event):
+    """KXNBAPTS-26DEC05MEMPOR-DAVDIA20 -> 26DEC05MEMPOR: the same game across all its prop series."""
+    parts = (ticker_or_event or "").split("-")
+    return parts[1] if len(parts) >= 2 else ticker_or_event
+
+
 def norm(m, ev, cats=None):
     return dict(
         category=refine_category((cats or {}).get(ev.get("series_ticker", ""), "Other"),
@@ -218,16 +224,17 @@ def open_db(path=DB_PATH):
                (cutoff,))   # could buy at a price from before the big trade
     # first unlimited run (Dec 5, 22:15-22:45 UTC): loose thin fills, restart burst of news moves
     db.execute("UPDATE positions SET status='void' WHERE strategy IN ('thin','news_follow','news_fade')"
-               " AND status='open' AND opened >= '2026-12-05T22:15' AND opened < '2026-12-05T22:50'")
-    # calibration edges: keep only the first bet per event
-    rows = db.execute("SELECT id, legs FROM positions WHERE strategy='calib_edge' AND status='open'"
-                      " ORDER BY opened, id").fetchall()
-    kept = set()
-    for pid, legs in rows:
-        ev = json.loads(legs)[0]["ticker"].rsplit("-", 1)[0]
-        if ev in kept:
-            db.execute("UPDATE positions SET status='void' WHERE id=?", (pid,))
-        kept.add(ev)
+               " AND opened >= '2026-12-05T22:15' AND opened < '2026-12-05T22:55'")
+    # calibration edges and sports favorites: keep only the first bet per game
+    for strat in ("calib_edge", "fade_fav"):
+        rows = db.execute("SELECT id, legs FROM positions WHERE strategy=? AND status<>'void'"
+                          " ORDER BY opened, id", (strat,)).fetchall()
+        kept = set()
+        for pid, legs in rows:
+            g = game_key(json.loads(legs)[0]["ticker"])
+            if g in kept:
+                db.execute("UPDATE positions SET status='void' WHERE id=?", (pid,))
+            kept.add(g)
     db.commit()
     return db
 

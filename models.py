@@ -247,12 +247,13 @@ def scan_fade_fav(db, markets, t):
         mid = (m["ybid"] + m["yask"]) / 2 if m["ybid"] > 0 and m["yask"] > 0 else 0
         if not (2 <= hours <= 12 and 0.70 <= mid <= 0.90 and m["yask"] - m["ybid"] <= 0.03):
             continue
-        if m["event"] in seen or not k.can_buy_no(m):
+        g = k.game_key(m["event"])
+        if g in seen or not k.can_buy_no(m):
             continue
-        if db.execute("SELECT 1 FROM positions WHERE strategy='fade_fav' AND key LIKE ?",
-                      (m["event"] + ":%",)).fetchone():
+        if db.execute("SELECT 1 FROM positions WHERE strategy='fade_fav' AND status<>'void' AND legs LIKE ?",
+                      ('%-' + g + '-%',)).fetchone():
             continue
-        seen.add(m["event"])
+        seen.add(g)
         qty = int(min(10 / m["nask"], m["ybid_sz"]))
         if qty >= 1:
             k.open_position(db, "fade_fav", f'{m["event"]}:{m["ticker"]}', [k.leg(m, "no", m["nask"], qty)], t,
@@ -684,8 +685,9 @@ def scan_calib(db, markets, t):
         return
     seen = set()
     for m in markets:
-        if m["event"] in seen:
-            continue   # one bet per game/event: props on the same game move together
+        g = k.game_key(m["event"])
+        if g in seen:
+            continue   # one bet per game: props on the same game move together
         ref = m["expires"] or m["close"]
         hours = k.days_until(ref, t) * 24 if ref else -1
         h = min((1, 6, 24), key=lambda x: abs(x - hours))
@@ -702,11 +704,11 @@ def scan_calib(db, markets, t):
         price, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
         if not (0 < price < 1) or size < 1:
             continue
-        if db.execute("SELECT 1 FROM positions WHERE strategy='calib_edge' AND legs LIKE ?",
-                      ('%"' + m["event"] + '-%',)).fetchone():
-            seen.add(m["event"])
+        if db.execute("SELECT 1 FROM positions WHERE strategy='calib_edge' AND status<>'void' AND legs LIKE ?",
+                      ('%-' + g + '-%',)).fetchone():
+            seen.add(g)
             continue
-        seen.add(m["event"])
+        seen.add(g)
         qty = int(min(10 / price, size))
         if qty >= 1:
             k.open_position(db, "calib_edge", m["ticker"], [k.leg(m, side, price, qty)], t,
