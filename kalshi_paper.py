@@ -44,11 +44,8 @@ DB_PATH = "kalshi_paper.db"
 CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
     # max open dollars per strategy, so one strategy can't use up the whole bankroll
-    # each strategy has its own budget; news_fade and thin are switched off (clear losers / long-dated)
-    budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=0,
-                 news_follow=125, news_fade=0, weather=100, crypto=100, fade_fav=100, vs_books=150,
-                 weather_now=100, whale=100, families=100,
-                 fade_fav_mkts=100),
+    # no per-strategy budgets: every signal is paper-traded so each strategy gets a full sample
+
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -251,10 +248,7 @@ def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
     rate = CFG["taker_fee"] if rate is None else rate
     cost = sum(l["price"] * l["qty"] + fee(rate, l["price"], l["qty"]) for l in legs)
     # no shared cash limit: each strategy is tested on its own budget so they don't crowd each other out
-    in_use = db.execute("SELECT COALESCE(SUM(cost),0) FROM positions WHERE strategy=? AND status='open'",
-                        (strategy,)).fetchone()[0]
-    if in_use + cost > CFG["budgets"].get(strategy, CFG["bankroll"]):
-        return None  # this strategy's slice is fully invested
+    # no budgets: every signal is recorded, so each strategy gets a full sample to judge
     db.execute("INSERT INTO positions(strategy,key,opened,legs,cost,locked,status,note,category)"
                " VALUES(?,?,?,?,?,?,'open',?,?)",
                (strategy, key, t.isoformat(), json.dumps(legs), round(cost, 4), locked, note,
