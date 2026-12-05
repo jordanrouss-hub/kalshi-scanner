@@ -682,7 +682,10 @@ def scan_calib(db, markets, t):
     cells = calib_cells()
     if not cells:
         return
+    seen = set()
     for m in markets:
+        if m["event"] in seen:
+            continue   # one bet per game/event: props on the same game move together
         ref = m["expires"] or m["close"]
         hours = k.days_until(ref, t) * 24 if ref else -1
         h = min((1, 6, 24), key=lambda x: abs(x - hours))
@@ -699,6 +702,11 @@ def scan_calib(db, markets, t):
         price, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
         if not (0 < price < 1) or size < 1:
             continue
+        if db.execute("SELECT 1 FROM positions WHERE strategy='calib_edge' AND legs LIKE ?",
+                      ('%"' + m["event"] + '-%',)).fetchone():
+            seen.add(m["event"])
+            continue
+        seen.add(m["event"])
         qty = int(min(10 / price, size))
         if qty >= 1:
             k.open_position(db, "calib_edge", m["ticker"], [k.leg(m, side, price, qty)], t,

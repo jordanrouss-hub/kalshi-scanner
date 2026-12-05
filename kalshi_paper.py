@@ -186,7 +186,7 @@ CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY, strategy TEXT, key 
   settled TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS bids(id INTEGER PRIMARY KEY, key TEXT, ticker TEXT, side TEXT,
   price REAL, qty INTEGER, placed TEXT, vol0 REAL, close TEXT, name TEXT, status TEXT,
-  category TEXT);
+  category TEXT, last0 REAL);
 CREATE TABLE IF NOT EXISTS detections(key TEXT PRIMARY KEY, strategy TEXT, first_seen TEXT,
   last_seen TEXT, cycles INTEGER, best_profit REAL, note TEXT);
 CREATE TABLE IF NOT EXISTS latest(ticker TEXT PRIMARY KEY, ybid REAL, yask REAL, last REAL,
@@ -205,7 +205,7 @@ def open_db(path=DB_PATH):
     for table, col in (("positions", "category TEXT"), ("review", "category TEXT"),
                        ("runs", "equity REAL"), ("runs", "cash REAL"),
                        ("positions", "exit_ts TEXT"), ("positions", "exit_value REAL"),
-                       ("positions", "exit_reason TEXT")):
+                       ("positions", "exit_reason TEXT"), ("bids", "last0 REAL")):
         try:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         except sqlite3.OperationalError:
@@ -216,6 +216,18 @@ def open_db(path=DB_PATH):
                (cutoff,))   # wrong-sport / men's-vs-women's matches
     db.execute("UPDATE positions SET strategy='whale_prefix' WHERE strategy='whale' AND opened < ?",
                (cutoff,))   # could buy at a price from before the big trade
+    # first unlimited run (Dec 5, 22:15-22:45 UTC): loose thin fills, restart burst of news moves
+    db.execute("UPDATE positions SET status='void' WHERE strategy IN ('thin','news_follow','news_fade')"
+               " AND status='open' AND opened >= '2026-12-05T22:15' AND opened < '2026-12-05T22:50'")
+    # calibration edges: keep only the first bet per event
+    rows = db.execute("SELECT id, legs FROM positions WHERE strategy='calib_edge' AND status='open'"
+                      " ORDER BY opened, id").fetchall()
+    kept = set()
+    for pid, legs in rows:
+        ev = json.loads(legs)[0]["ticker"].rsplit("-", 1)[0]
+        if ev in kept:
+            db.execute("UPDATE positions SET status='void' WHERE id=?", (pid,))
+        kept.add(ev)
     db.commit()
     return db
 
@@ -502,23 +514,30 @@ def scan_thin(db, m, t):
         if db.execute("SELECT 1 FROM bids WHERE key=? AND status='resting'", (key,)).fetchone():
             continue
         qty = int(CFG["bet_size"] / price)
-        db.execute("INSERT INTO bids(key,ticker,side,price,qty,placed,vol0,close,name,status,category)"
-                   " VALUES(?,?,?,?,?,?,?,?,?,'resting',?)",
+        db.execute("INSERT INTO bids(key,ticker,side,price,qty,placed,vol0,close,name,status,category,last0)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,'resting',?,?)",
                    (key, m["ticker"], side, price, qty, t.isoformat(), m["vol"], m["close"], m["name"],
-                    m["category"]))
+                    m["category"], m["last"]))
 
 
 def fill_bids(db, by_ticker, t):
-    rows = db.execute("SELECT id,key,ticker,side,price,qty,placed,vol0,close,name,category FROM bids"
+    rows = db.execute("SELECT id,key,ticker,side,price,qty,placed,vol0,close,name,category,last0 FROM bids"
                       " WHERE status='resting'").fetchall()
-    for bid_id, key, tk, side, price, qty, placed, vol0, close, name, cat in rows:
+    for bid_id, key, tk, side, price, qty, placed, vol0, close, name, cat, last0 in rows:
         m = by_ticker.get(tk)
         age_h = (t - parse_ts(placed)).total_seconds() / 3600
         if m is None or m["status"] != "active" or age_h > CFG["thin_bid_hours"]:
             db.execute("UPDATE bids SET status='expired' WHERE id=?", (bid_id,))
             continue
         traded = m["vol"] > vol0
-        hit = m["last"] <= price if side == "yes" else (1 - m["last"]) <= price
+        if last0 is None:
+            db.execute("UPDATE bids SET status='expired' WHERE id=?", (bid_id,))
+            continue   # placed under the old, too-loose fill rule
+        # a fill needs a new trade AND the price moving to our bid since we placed it
+        if side == "yes":
+            hit = m["last"] <= price < last0
+        else:
+            hit = (1 - m["last"]) <= price < (1 - last0)
         if traded and hit:
             open_position(db, "thin", key,
                           [dict(ticker=tk, side=side, price=price, qty=qty, close=close, name=name,
@@ -589,7 +608,7 @@ def settle(db, t):
 
 def cycle(db, events, t, ntfy=None):
     # only compare against recent prices, so a sleeping laptop doesn't look like breaking news
-    cutoff = (t - timedelta(minutes=30)).isoformat()
+    cutoff = (t - timedelta(minutes=12)).isoformat()
     cats = load_categories(db, t)
     prev = {r[0]: (r[1], r[2]) for r in
             db.execute("SELECT ticker, ybid, yask FROM latest WHERE ts >= ?", (cutoff,))}
