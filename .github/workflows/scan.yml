@@ -2,7 +2,7 @@ name: Kalshi paper scan
 
 on:
   schedule:
-    - cron: "0 * * * *"   # start one job per hour; it scans every 5 minutes inside itself
+    - cron: "17 * * * *"  # hourly backup start; each job runs ~5.5 hours, so a skipped start doesn't stop scanning
   workflow_dispatch:      # "Run workflow" button to start right away
 
 concurrency:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 350
     env:
       DB: kalshi_v4.db
     steps:
@@ -29,7 +29,7 @@ jobs:
             echo "First run, starting fresh"
           fi
 
-      - name: Scan every 5 minutes for about an hour
+      - name: Scan every 5 minutes for about 5.5 hours
         run: |
           save() {
             python3 kalshi_paper.py report --db $DB --out REPORT.md > /dev/null
@@ -45,7 +45,7 @@ jobs:
              git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data) \
               || echo "save failed, will retry next round"
           }
-          end=$(( $(date +%s) + 52*60 ))
+          end=$(( $(date +%s) + 330*60 ))
           n=0
           while [ $(date +%s) -lt $end ]; do
             start=$(date +%s)
