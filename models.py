@@ -334,7 +334,7 @@ def book_lines():
     return games
 
 
-def match_game(title, sub, kalshi_day):
+def match_game(title, sub, kalshi_day, league=None):
     """Find the sportsbook game for a Kalshi winner market 'A vs B' with YES on team `sub`."""
     sides = [norm_team(x) for x in re.split(r"\s+(?:vs\.?|at|@)\s+", title.split(":")[0], flags=re.I)]
     me = norm_team(sub)
@@ -350,6 +350,8 @@ def match_game(title, sub, kalshi_day):
 
     games = []
     for g in book_lines():
+        if league and g["league"] != league:
+            continue
         if kalshi_day and g["date"]:
             gd = datetime.fromisoformat(g["date"].replace("Z", "+00:00")).date()
             if abs((gd - kalshi_day).days) > 1:
@@ -370,7 +372,22 @@ def match_game(title, sub, kalshi_day):
     return None
 
 
+SERIES_LEAGUE = [("KXNBA", "nba"), ("KXNCAAMB", "mens-college-basketball"),
+                 ("KXNCAAWB", "womens-college-basketball"), ("KXNFL", "nfl"), ("KXNCAAF", "college-football"),
+                 ("KXNHL", "nhl"), ("KXMLB", "mlb"), ("KXEPL", "eng.1"), ("KXLALIGA", "esp.1"),
+                 ("KXSERIEA", "ita.1"), ("KXBUNDESLIGA", "ger.1"), ("KXLIGUE1", "fra.1"), ("KXMLS", "usa.1"),
+                 ("KXUCL", "uefa.champions")]
+
+
+def kalshi_league(event_ticker):
+    for prefix, league in SERIES_LEAGUE:
+        if event_ticker.startswith(prefix):
+            return league
+    return None
+
+
 def scan_books(db, markets, t):
+    done = set()
     for m in markets:
         if m["category"] != "Sports" or ":" in m["title"] or not m["yes_sub"]:   # real games only
             continue   # winner markets only (props and spreads have a ":" in the title)
@@ -379,10 +396,20 @@ def scan_books(db, markets, t):
         dm = re.search(r"-(\d{2})([A-Z]{3})(\d{2})", m["event"])
         day = (datetime(2000 + int(dm.group(1)), MONTHS[dm.group(2)], int(dm.group(3))).date()
                if dm and dm.group(2) in MONTHS else None)
-        found = match_game(m["title"], m["yes_sub"], day)
+        league = kalshi_league(m["event"])
+        if not league or m["event"] in done:
+            continue   # unknown league (could match the wrong sport), or this game already bet
+        if db.execute("SELECT 1 FROM positions WHERE strategy='vs_books' AND key LIKE ?",
+                      (m["event"] + "-%",)).fetchone():
+            continue
+        found = match_game(m["title"], m["yes_sub"], day, league)
         if not found:
             continue
         fair, book = found
+        mid = (m["ybid"] + m["yask"]) / 2
+        if abs(fair - mid) > 0.25:
+            continue   # a gap this big means a bad match or a game already under way
+        done.add(m["event"])
         edge_trade(db, "vs_books", m, fair, t, f"{book} says {fair * 100:.0f}%", 0.04)
 
 
@@ -501,6 +528,12 @@ def scan_whales(db, markets, t):
             day_dollars = m["vol24"] * 0.5            # rough dollar volume over the last day
             if notional < 300 or day_dollars > 20000 or notional < 0.10 * day_dollars:
                 continue   # want one big bet, in a quiet market, that is large for that market
+            try:   # fresh price right now: the scan's snapshot may be from before the big trade
+                fresh = k.GET(f"/markets/{tr['ticker']}").get("market") or {}
+                m = dict(m, **{x: k.norm(fresh, {"event_ticker": m["event"], "title": m["title"]})[x]
+                               for x in ("ybid", "yask", "nask", "ybid_sz", "yask_sz")})
+            except Exception:
+                continue
             ask, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
             if not 0 < ask < 1 or ask > price + 0.03 or ask > 0.95:
                 continue   # price already ran away, or nothing left to win

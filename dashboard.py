@@ -178,7 +178,7 @@ b.yes {{ color:#0969da; }} b.no {{ color:#8250df; }}
 <div class="muted"><a href="calibration.html">Calibration study</a> &middot; Imaginary {money(start)} &middot; last scan {esc(when(last_scan[0]))} &middot; {last_scan[1]} scans &middot; refreshes every 5 min</div>
 <div class="cards">
   <div class="card"><div class="l">Total value</div><div class="v">{money(equity)}</div><div class="{"pos" if change >= 0 else "neg"}">{money(change, True)} ({change / start:+.1%})</div></div>
-  <div class="card"><div class="l">Cash</div><div class="v">{money(cash)}</div><div class="muted">ready to trade</div></div>
+  <div class="card"><div class="l">Total P&amp;L</div><div class="v {"pos" if change >= 0 else "neg"}">{money(change, True)}</div><div class="muted">settled + open, all strategies</div></div>
   <div class="card"><div class="l">In open trades</div><div class="v">{money(open_val)}</div><div class="muted">cost {money(open_cost)}</div></div>
   <div class="card"><div class="l">Realized P&amp;L</div><div class="v {"pos" if realized >= 0 else "neg"}">{money(realized, True)}</div><div class="muted">from settled trades</div></div>
 </div>

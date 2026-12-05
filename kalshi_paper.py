@@ -44,8 +44,9 @@ DB_PATH = "kalshi_paper.db"
 CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
     # max open dollars per strategy, so one strategy can't use up the whole bankroll
-    budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=75,
-                 news_follow=125, news_fade=75, weather=100, crypto=100, fade_fav=100, vs_books=150,
+    # each strategy has its own budget; news_fade and thin are switched off (clear losers / long-dated)
+    budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=0,
+                 news_follow=125, news_fade=0, weather=100, crypto=100, fade_fav=100, vs_books=150,
                  weather_now=100, whale=100, families=100,
                  fade_fav_mkts=100),
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
@@ -214,6 +215,13 @@ def open_db(path=DB_PATH):
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
         except sqlite3.OperationalError:
             pass  # already there
+    # one-time cleanups after the Dec 5 fixes (safe to run every time)
+    cutoff = "2026-12-05T20:30"
+    db.execute("UPDATE positions SET status='void' WHERE strategy='vs_books' AND status='open' AND opened < ?",
+               (cutoff,))   # wrong-sport / men's-vs-women's matches
+    db.execute("UPDATE positions SET strategy='whale_prefix' WHERE strategy='whale' AND opened < ?",
+               (cutoff,))   # could buy at a price from before the big trade
+    db.commit()
     return db
 
 
@@ -242,8 +250,7 @@ def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
         return None
     rate = CFG["taker_fee"] if rate is None else rate
     cost = sum(l["price"] * l["qty"] + fee(rate, l["price"], l["qty"]) for l in legs)
-    if cost > cash_available(db):
-        return None  # out of paper money until something settles
+    # no shared cash limit: each strategy is tested on its own budget so they don't crowd each other out
     in_use = db.execute("SELECT COALESCE(SUM(cost),0) FROM positions WHERE strategy=? AND status='open'",
                         (strategy,)).fetchone()[0]
     if in_use + cost > CFG["budgets"].get(strategy, CFG["bankroll"]):
@@ -639,7 +646,7 @@ LABELS = {
     "news_fade": "5b News: fade move",
     "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
     "fade_fav": "8  Fade sports favorites", "vs_books": "9  Kalshi vs sportsbooks",
-    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "families": "12 Ladder vs ranges",
+    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix, too rosy)", "families": "12 Ladder vs ranges",
     "fade_fav_mkts": "13 Fade favorites: markets",
 }
 
