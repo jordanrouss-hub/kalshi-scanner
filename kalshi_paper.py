@@ -44,8 +44,8 @@ DB_PATH = "kalshi_paper.db"
 CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
     # max open dollars per strategy, so one strategy can't use up the whole bankroll
-    budgets=dict(arb_allno=150, arb_ladder=150, pick=100, longshot=200, thin=150,
-                 news_follow=125, news_fade=125),
+    budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=75,
+                 news_follow=125, news_fade=75, weather=100, crypto=100),
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -61,7 +61,7 @@ CFG = dict(
     exit_take=0.99,        # cash-out version: sell once the contract can be sold for 99 cents
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
-EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade")
+EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto")
 
 # ---------------------------------------------------------------- helpers
 
@@ -136,6 +136,7 @@ def norm(m, ev, cats=None):
         ticker=m.get("ticker", ""), event=ev.get("event_ticker", ""),
         name=(ev.get("title", "") + " | " + (m.get("yes_sub_title") or "")).strip(" |"),
         sub=(m.get("yes_sub_title") or "") + " " + (m.get("subtitle") or ""),
+        title=ev.get("title", ""), yes_sub=m.get("yes_sub_title") or "",
         ybid=num(m.get("yes_bid_dollars")), yask=num(m.get("yes_ask_dollars")),
         nbid=num(m.get("no_bid_dollars")), nask=num(m.get("no_ask_dollars")),
         ybid_sz=num(m.get("yes_bid_size_fp")), yask_sz=num(m.get("yes_ask_size_fp")),
@@ -551,7 +552,7 @@ def cycle(db, events, t, ntfy=None):
     cats = load_categories(db, t)
     prev = {r[0]: (r[1], r[2]) for r in
             db.execute("SELECT ticker, ybid, yask FROM latest WHERE ts >= ?", (cutoff,))}
-    alerts, everything = [], []
+    alerts, everything, active = [], [], []
     for ev in events:
         mk = [norm(m, ev, cats) for m in ev.get("markets") or []]
         act = [m for m in mk if m["status"] == "active" and m["mtype"] == "binary"]
@@ -563,6 +564,9 @@ def cycle(db, events, t, ntfy=None):
             scan_thin(db, m, t)
             scan_news(db, m, prev, t)
         everything += mk
+        active += act
+    import models
+    models.run_all(db, active, t, alerts)
     by_ticker = {m["ticker"]: m for m in everything}
     fill_bids(db, by_ticker, t)
     void_bad_ladders(db, by_ticker)
@@ -607,9 +611,11 @@ def run_once(db, ntfy=None):
 
 LABELS = {
     "arb_allno": "1a Guaranteed: all-NO", "arb_ladder": "1b Guaranteed: ladder",
+    "arb_logic": "1c Guaranteed: spread vs win",
     "pick": "2  Your rule-reading picks", "longshot": "3  Bet against longshots",
     "thin": "4  Thin-market bids", "news_follow": "5a News: follow move",
     "news_fade": "5b News: fade move",
+    "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
 }
 
 

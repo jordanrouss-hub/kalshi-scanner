@@ -1,0 +1,231 @@
+"""
+Model-based paper strategies:
+  weather    Daily high-temperature brackets vs the National Weather Service forecast.
+  crypto     BTC/ETH/SOL/XRP/DOGE price contracts vs fair odds from Coinbase spot price and volatility.
+  arb_logic  "Team wins by X+" can never be likelier than "Team wins". YES win + NO spread pays >= $1.
+"""
+import json
+import math
+import re
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+import kalshi_paper as k
+
+UA = {"User-Agent": "kalshi-paper-scanner (github.com/jordanrouss-hub/kalshi-scanner)",
+      "Accept": "application/json"}
+
+
+def fetch_json(url):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+FETCH = fetch_json  # swapped out in tests
+
+
+def ncdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def edge_trade(db, strat, m, fair, t, note, min_edge):
+    """Buy whichever side the model says is underpriced by at least min_edge (after fees)."""
+    if can_yes := k.can_buy_yes(m):
+        e_yes = fair - m["yask"] - 0.07 * m["yask"] * (1 - m["yask"])
+    if can_no := k.can_buy_no(m):
+        e_no = (1 - fair) - m["nask"] - 0.07 * m["nask"] * (1 - m["nask"])
+    side = None
+    if can_yes and e_yes >= min_edge:
+        side, price, size, edge = "yes", m["yask"], m["yask_sz"], e_yes
+    elif can_no and e_no >= min_edge:
+        side, price, size, edge = "no", m["nask"], m["ybid_sz"], e_no
+    if not side:
+        return
+    qty = int(min(10 / price, size))
+    if qty >= 1:
+        k.open_position(db, strat, m["ticker"], [k.leg(m, side, price, qty)], t,
+                        f"{note}; model {fair * 100:.0f}%, edge {edge * 100:+.0f}c")
+
+
+def bracket_prob(m, mu, sd):
+    """P(outcome lands in this contract's range) for a normal model, integer-reported values."""
+    st, lo, hi = m["strike_type"], m["floor"], m["cap"]
+    if st == "between" and lo is not None and hi is not None:
+        return ncdf((hi + 0.5 - mu) / sd) - ncdf((lo - 0.5 - mu) / sd)
+    if st in ("greater", "greater_or_equal") and lo is not None:
+        cut = lo - 0.5 if st == "greater_or_equal" else lo + 0.5
+        return 1 - ncdf((cut - mu) / sd)
+    if st in ("less", "less_or_equal") and hi is not None:
+        cut = hi + 0.5 if st == "less_or_equal" else hi - 0.5
+        return ncdf((cut - mu) / sd)
+    return None
+
+# ------------------------------------------------------------------ weather
+
+# approximate coordinates of the official stations Kalshi settles on (mostly airports)
+CITIES = {
+    "new york": (40.7789, -73.9692), "nyc": (40.7789, -73.9692), "chicago": (41.7868, -87.7522),
+    "miami": (25.7932, -80.2906), "los angeles": (33.9382, -118.3866), "austin": (30.1831, -97.6799),
+    "denver": (39.8466, -104.6562), "philadelphia": (39.8733, -75.2268), "boston": (42.3606, -71.0097),
+    "houston": (29.6375, -95.2825), "dallas": (32.8998, -97.0403), "atlanta": (33.6301, -84.4418),
+    "seattle": (47.4444, -122.3139), "san francisco": (37.6197, -122.3647), "phoenix": (33.4278, -112.0037),
+    "las vegas": (36.0719, -115.1634), "washington": (38.8483, -77.0342), "dc": (38.8483, -77.0342),
+    "minneapolis": (44.8831, -93.2289), "detroit": (42.2124, -83.3534), "oklahoma city": (35.3889, -97.6006),
+    "new orleans": (29.9934, -90.2580), "san antonio": (29.5443, -98.4839), "nashville": (36.1245, -86.6782),
+    "salt lake city": (40.7884, -111.9778), "portland": (45.5958, -122.6093), "st. louis": (38.7525, -90.3734),
+    "kansas city": (39.2976, -94.7139), "charlotte": (35.2140, -80.9431), "tampa": (27.9619, -82.5404),
+}
+MONTHS = {m: i for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP",
+                                      "OCT", "NOV", "DEC"], 1)}
+_forecasts = {}
+
+
+def nws_highs(lat, lon):
+    """{date: forecast high F} for the next few days at a point."""
+    key = (lat, lon)
+    if key not in _forecasts:
+        try:
+            pt = FETCH(f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}")
+            fc = FETCH(pt["properties"]["forecast"])
+            highs = {}
+            for p in fc["properties"]["periods"]:
+                if p.get("isDaytime"):
+                    highs[p["startTime"][:10]] = float(p["temperature"])
+            _forecasts[key] = highs
+        except Exception as e:
+            print("NWS forecast failed:", e)
+            _forecasts[key] = {}
+    return _forecasts[key]
+
+
+def scan_weather(db, markets, t):
+    for m in markets:
+        title = m["title"].lower()
+        if "highest temperature" not in title and "high temp" not in title:
+            continue
+        city = next((c for c in sorted(CITIES, key=len, reverse=True) if c in title), None)
+        dm = re.search(r"-(\d{2})([A-Z]{3})(\d{2})", m["event"])
+        if not city or not dm or dm.group(2) not in MONTHS:
+            continue
+        day = f"20{dm.group(1)}-{MONTHS[dm.group(2)]:02d}-{int(dm.group(3)):02d}"
+        lat, lon = CITIES[city]
+        local_now = t + timedelta(hours=lon / 15)          # rough local solar time
+        lead = (datetime.fromisoformat(day).date() - local_now.date()).days
+        # same day only before late morning: after that the market knows the observed temps
+        if lead < 0 or lead > 2 or (lead == 0 and local_now.hour >= 11):
+            continue
+        high = nws_highs(lat, lon).get(day)
+        if high is None:
+            continue
+        sd = {0: 2.0, 1: 2.6, 2: 3.3}[lead]
+        fair = bracket_prob(m, high, sd)
+        if fair is None:
+            continue
+        edge_trade(db, "weather", m, fair, t, f"NWS high {high:.0f}F", 0.10)
+
+# ------------------------------------------------------------------ crypto
+
+COINS = {"BTC": "BTC", "BITCOIN": "BTC", "ETH": "ETH", "ETHEREUM": "ETH", "SOL": "SOL", "SOLANA": "SOL",
+         "XRP": "XRP", "DOGE": "DOGE", "DOGECOIN": "DOGE"}
+_spot = {}
+
+
+def coin_state(coin):
+    """(spot price, volatility per sqrt(minute)) from Coinbase public data."""
+    if coin not in _spot:
+        try:
+            spot = float(FETCH(f"https://api.coinbase.com/v2/prices/{coin}-USD/spot")["data"]["amount"])
+            candles = FETCH(f"https://api.exchange.coinbase.com/products/{coin}-USD/candles?granularity=300")
+            closes = [c[4] for c in sorted(candles, key=lambda c: c[0])][-288:]   # last 24h of 5-min bars
+            rets = [math.log(b / a) for a, b in zip(closes, closes[1:]) if a > 0 and b > 0]
+            mean = sum(rets) / len(rets)
+            var = sum((r - mean) ** 2 for r in rets) / (len(rets) - 1)
+            _spot[coin] = (spot, math.sqrt(var / 5))
+        except Exception as e:
+            print("Coinbase lookup failed for", coin, e)
+            _spot[coin] = None
+    return _spot[coin]
+
+
+def scan_crypto(db, markets, t):
+    for m in markets:
+        title = m["title"].upper()
+        if "PRICE" not in title and "15 MIN" not in title:
+            continue
+        if any(w in title for w in ("HOW HIGH", "HOW LOW", "MAX", "MIN ", "MONTH", "YEAR")):
+            continue   # path-dependent contracts need a different model
+        coin = next((c for w, c in COINS.items() if re.search(rf"\b{w}\b", title)), None)
+        if not coin:
+            continue
+        mins = k.days_until(m["close"], t) * 1440
+        if not 5 <= mins <= 24 * 60:
+            continue
+        state = coin_state(coin)
+        if not state:
+            continue
+        spot, vol = state
+        sd = vol * math.sqrt(mins)
+        st, lo, hi = m["strike_type"], m["floor"], m["cap"]
+        if st in ("greater", "greater_or_equal") and lo:
+            fair = 1 - ncdf(math.log(lo / spot) / sd)
+        elif st in ("less", "less_or_equal") and hi:
+            fair = ncdf(math.log(hi / spot) / sd)
+        elif st == "between" and lo and hi:
+            fair = ncdf(math.log(hi / spot) / sd) - ncdf(math.log(lo / spot) / sd)
+        else:
+            continue
+        if not 0.05 <= fair <= 0.95:
+            continue   # simple model is unreliable far in the tails
+        edge_trade(db, "crypto", m, fair, t, (f"{coin} spot {spot:,.4f}" if spot < 10 else f"{coin} spot {spot:,.0f}") + f", {mins:.0f} min left", 0.08)
+
+# ------------------------------------------------------------------ spread vs winner
+
+def scan_logic(db, markets, t, alerts):
+    winners = {}
+    for m in markets:
+        winners[(m["title"].strip().lower(), m["yes_sub"].strip().lower())] = m
+    for s in markets:
+        title = s["title"].strip()
+        if not title.lower().endswith("spread") or ":" not in title:
+            continue
+        base, tail = title.split(":", 1)
+        prefix = tail.strip()[:-len("spread")].strip()            # "" or "1st Quarter" etc.
+        win_title = (base.strip() + (f": {prefix} Winner" if prefix else "")).lower()
+        mt = re.match(r"(.+?) wins by", s["yes_sub"].strip(), re.I)
+        if not mt:
+            continue
+        w = winners.get((win_title, mt.group(1).strip().lower()))
+        if not w or not (k.can_buy_yes(w) and k.can_buy_no(s)):
+            continue
+        a, b = w["yask"], s["nask"]
+        if a + b >= 1:
+            continue
+        qty = int(min(w["yask_sz"], s["ybid_sz"], k.CFG["arb_max_cost"] / (a + b)))
+        if qty < 1:
+            continue
+        cost = a * qty + b * qty + k.fee(k.CFG["taker_fee"], a, qty) + k.fee(k.CFG["taker_fee"], b, qty)
+        profit = qty - cost
+        if not k.arb_ok(profit, cost):
+            continue
+        key = f"logic:{w['ticker']}+{s['ticker']}"
+        note = (f"{base.strip()}: YES {mt.group(1)} wins @{a:.2f} + NO {s['yes_sub']} @{b:.2f}"
+                f" x{qty}, locked +${profit:.2f}")
+        if k.detect(db, "arb_logic", key, profit, t, note):
+            alerts.append(note)
+        k.open_position(db, "arb_logic", key, [k.leg(w, "yes", a, qty), k.leg(s, "no", b, qty)],
+                        t, note, locked=qty)
+
+
+def run_all(db, markets, t, alerts):
+    _forecasts.clear()
+    _spot.clear()
+    for fn in (scan_weather, scan_crypto):
+        try:
+            fn(db, markets, t)
+        except Exception as e:
+            print(fn.__name__, "failed:", e)
+    try:
+        scan_logic(db, markets, t, alerts)
+    except Exception as e:
+        print("scan_logic failed:", e)
