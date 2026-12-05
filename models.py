@@ -607,13 +607,80 @@ def scan_fade_fav_markets(db, markets, t):
                             t, f"favorite at {mid * 100:.0f}c, {hours:.0f}h before close")
 
 
+# ------------------------------------------------------------------ calibration-driven edges
+
+_calib = {"mtime": None, "cells": {}}
+CALIB_FILE = "calibration_v2.json"
+
+
+def calib_cells():
+    """From the calibration study: (category, price band, hours-before) cells where buying one side
+    historically made money after fees, by more than random noise, on 150+ samples."""
+    import os
+    import calibrate
+    try:
+        mt = os.path.getmtime(CALIB_FILE)
+    except OSError:
+        return {}
+    if _calib["mtime"] == mt:
+        return _calib["cells"]
+    with open(CALIB_FILE) as fh:
+        recs = json.load(fh)
+    groups = {}
+    for r in recs:
+        mid = (r["ybid"] + r["yask"]) / 2
+        band = next(((lo, hi) for lo, hi in calibrate.COARSE if lo <= mid < hi), None)
+        if band:
+            groups.setdefault((r["cat"], band, r["h"]), []).append(r)
+    cells = {}
+    for key, rs in groups.items():
+        st = calibrate.stats(rs)
+        if not st or st["n"] < 150 or abs(st["rate"] - st["mid"]) <= st["margin"]:
+            continue
+        side = "yes" if st["ev_yes"] >= 0.02 else "no" if st["ev_no"] >= 0.02 else None
+        if side:
+            cells[key] = (side, st)
+    _calib.update(mtime=mt, cells=cells)
+    print(f"calibration edges: {len(cells)} cells", [f"{c[0]} {c[1]} {c[2]}h {v[0]}" for c, v in cells.items()])
+    return cells
+
+
+def scan_calib(db, markets, t):
+    import calibrate
+    cells = calib_cells()
+    if not cells:
+        return
+    for m in markets:
+        ref = m["expires"] or m["close"]
+        hours = k.days_until(ref, t) * 24 if ref else -1
+        h = min((1, 6, 24), key=lambda x: abs(x - hours))
+        if not 0.5 <= hours <= 30 or abs(h - hours) > max(1.5, h * 0.35):
+            continue
+        if not (m["ybid"] > 0 and 0 < m["yask"] < 1 and m["yask"] - m["ybid"] <= 0.04):
+            continue
+        mid = (m["ybid"] + m["yask"]) / 2
+        band = next(((lo, hi) for lo, hi in calibrate.COARSE if lo <= mid < hi), None)
+        cell = cells.get((m["category"], band, h))
+        if not cell:
+            continue
+        side, st = cell
+        price, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
+        if not (0 < price < 1) or size < 1:
+            continue
+        qty = int(min(10 / price, size))
+        if qty >= 1:
+            k.open_position(db, "calib_edge", m["ticker"], [k.leg(m, side, price, qty)], t,
+                            f"{m['category']} {band[0] * 100:.0f}-{band[1] * 100:.0f}c {h}h: history won "
+                            f"{st['rate'] * 100:.0f}% vs priced {st['mid'] * 100:.0f}% (n={st['n']})")
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
     global _books
     _books = None
     _obs.clear()
-    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales):
+    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib):
         try:
             fn(db, markets, t)
         except Exception as e:

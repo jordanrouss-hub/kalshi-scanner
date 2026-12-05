@@ -96,8 +96,11 @@ def build(db, out="index.html"):
                        f'<div class="muted">{cn or 0} closed</div></td>')
         else:
             cash_td = '<td class="muted">n/a</td>'
+        opp, on = k.opposite_pnl(db, strat)
+        opp_td = (f'<td class="{"pos" if opp >= 0 else "neg"}">{money(opp, True)}</td>' if on
+                  else '<td class="muted">-</td>')
         strat_rows.append(f'<tr><td>{esc(label[3:])}</td>'
-                          f'<td class="{"pos" if pnl >= 0 else "neg"}">{money(pnl, True)}</td>{cash_td}'
+                          f'<td class="{"pos" if pnl >= 0 else "neg"}">{money(pnl, True)}</td>{cash_td}{opp_td}'
                           f'<td>{n or 0}</td><td>{settled}</td><td>{won}</td><td>{roi}</td>'
                           f'<td>{money(opn)}</td></tr>')
 
@@ -184,9 +187,10 @@ b.yes {{ color:#0969da; }} b.no {{ color:#8250df; }}
 </div>
 <div class="panel">{chart(runs, start)}</div>
 <h2>By strategy</h2>
-{table(["Strategy", "Hold P&amp;L", "Cash-out P&amp;L", "Trades", "Settled", "Won", "Hold ROI", "Open"], strat_rows, "")}
+{table(["Strategy", "Hold P&amp;L", "Cash-out P&amp;L", "Opposite side", "Trades", "Settled", "Won", "Hold ROI", "Open"], strat_rows, "")}
 <p class="muted">Hold = keep every bet until it settles. Cash-out = the same bets, but sold early once they could
-be sold for 99&cent; or had dropped 20&cent; below cost. Whichever column is higher over time is the better approach.</p>
+be sold for 99&cent; or had dropped 20&cent; below cost. Opposite side = the same bets flipped; if that column is
+positive while Hold is negative, the strategy has the right signal pointed the wrong way.</p>
 <h2>By category</h2>
 {table(["Category", "Strategy", "Trades", "Settled", "P&amp;L", "ROI"], cat_rows, "No trades yet.")}
 <h2>Open contracts</h2>

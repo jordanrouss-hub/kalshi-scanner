@@ -3,11 +3,15 @@ name: Kalshi paper scan
 on:
   schedule:
     - cron: "17 * * * *"  # hourly backup start; each job runs ~5.5 hours, so a skipped start doesn't stop scanning
-  workflow_dispatch:      # "Run workflow" button to start right away
+  workflow_dispatch:      # "Run workflow" button: replaces the running job right away
+  push:                   # new code: replace the running job so changes apply within minutes
+    branches: [main]
+    paths: ["*.py", ".github/workflows/scan.yml"]
 
 concurrency:
   group: kalshi-scan
-  cancel-in-progress: false
+  # scheduled starts wait their turn; a code push or manual run replaces the running job
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
   contents: write
@@ -21,13 +25,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Load saved results
+      - name: Load saved results and the latest calibration study
         run: |
           if git fetch --depth=1 origin data 2>/dev/null; then
             git show origin/data:$DB > $DB 2>/dev/null || rm -f $DB
           else
             echo "First run, starting fresh"
           fi
+          git fetch --depth=1 origin calibration 2>/dev/null &&
+            git show origin/calibration:calibration_v2.json > calibration_v2.json 2>/dev/null || true
 
       - name: Scan every 5 minutes for about 5.5 hours
         run: |

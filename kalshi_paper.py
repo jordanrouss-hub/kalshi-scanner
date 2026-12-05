@@ -60,7 +60,7 @@ CFG = dict(
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
 EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
-               "weather_now", "whale", "families", "fade_fav_mkts")
+               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge")
 
 # ---------------------------------------------------------------- helpers
 
@@ -395,6 +395,26 @@ def check_exits(db, by_ticker, t):
                        (t.isoformat(), round(value, 4), f"{reason} @{bid * 100:.0f}c", pid))
 
 
+def opposite_pnl(db, strategy):
+    """P&L if every settled single-contract bet had taken the other side instead (bought at roughly
+    1 - our price + 1c spread, plus fees). Shows whether a strategy is backwards."""
+    pnl, n = 0.0, 0
+    for legs, cost, payout in db.execute("SELECT legs, cost, payout FROM positions WHERE strategy=?"
+                                         " AND status='settled'", (strategy,)):
+        legs = json.loads(legs)
+        if len(legs) != 1:
+            continue
+        l = legs[0]
+        won = payout >= l["qty"] - 1e-6
+        lost = payout <= 1e-6
+        if not (won or lost):
+            continue   # voided / refunded
+        p = min(0.99, 1 - l["price"] + 0.01)
+        pnl += (0 if won else l["qty"]) - (p * l["qty"] + fee(CFG["taker_fee"], p, l["qty"]))
+        n += 1
+    return pnl, n
+
+
 def cashout_pnl(db, where, args=()):
     """P&L if trades were sold at their exit signal (when one fired), else held to settlement."""
     return db.execute(
@@ -638,8 +658,9 @@ LABELS = {
     "news_fade": "5b News: fade move",
     "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
     "fade_fav": "8  Fade sports favorites", "vs_books": "9  Kalshi vs sportsbooks",
-    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix, too rosy)", "families": "12 Ladder vs ranges",
+    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix)", "families": "12 Ladder vs ranges",
     "fade_fav_mkts": "13 Fade favorites: markets",
+    "calib_edge": "14 Calibration edges",
 }
 
 
@@ -651,8 +672,7 @@ def _row(label, rows, cash=None):
     open_cost = sum(r[1] for r in rows if r[0] == "open")
     roi = f"{pnl / spent:+.1%}" if spent else "-"
     line = f"{label:28}{len(rows):>7}{len(settled):>8}{won:>6}{pnl:>+10.2f}{roi:>8}{open_cost:>9.2f}"
-    if cash is not None:
-        line += f"{cash:>+11.2f}"
+    line += f"{cash:>+11.2f}" if cash is not None else " " * 11
     return line, pnl
 
 
@@ -663,13 +683,15 @@ def report(db, out=None):
     p(f"Kalshi paper results: {first[2]} scans, {first[0] or 'n/a'} to {first[1] or 'n/a'} (UTC)")
     p("")
     head = f'{"Strategy":28}{"Trades":>7}{"Settled":>8}{"Won":>6}{"P&L":>10}{"ROI":>8}{"Open $":>9}'
-    p(head + f'{"Cash-out":>11}')
+    p(head + f'{"Cash-out":>11}{"Opposite":>11}')
     total = 0.0
     for strat, label in LABELS.items():
         rows = db.execute("SELECT status, cost, payout FROM positions WHERE strategy=? AND status<>'void'",
                           (strat,)).fetchall()
         line, pnl = _row(label, rows, cashout_pnl(db, "strategy=? AND status<>'void'", (strat,))[0]
                          if strat in EXIT_STRATS else None)
+        opp, on = opposite_pnl(db, strat)
+        line += f"{opp:>+11.2f}" if on else ""
         total += pnl
         p(line)
     locked = db.execute("SELECT COALESCE(SUM(locked-cost),0) FROM positions WHERE status='open'"
@@ -697,6 +719,7 @@ def report(db, out=None):
             p(_row(f"{label[:14]} / {cat}"[:27], rows)[0])
     p("")
     p("Cash-out = same bets, but sold early at 99c or after a 20c drop instead of held to settlement.")
+    p("Opposite = what the same bets would have made on the other side. If it's positive, the strategy is backwards.")
     p("Paper fills assume you get the posted price instantly. Real results will be worse.")
     text = "\n".join(lines)
     print(text)
