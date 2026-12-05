@@ -43,9 +43,7 @@ DB_PATH = "kalshi_paper.db"
 
 CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
-    # max open dollars per strategy, so one strategy can't use up the whole bankroll
     # no per-strategy budgets: every signal is paper-traded so each strategy gets a full sample
-
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
