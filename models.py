@@ -259,10 +259,139 @@ def scan_fade_fav(db, markets, t):
                             f"favorite at {mid * 100:.0f}c, {hours:.0f}h before finish")
 
 
+# ------------------------------------------------------------------ Kalshi vs sportsbooks
+
+LEAGUES = [("basketball", "nba"), ("basketball", "mens-college-basketball"), ("basketball", "womens-college-basketball"),
+           ("football", "nfl"), ("football", "college-football"), ("hockey", "nhl"), ("baseball", "mlb"),
+           ("soccer", "eng.1"), ("soccer", "esp.1"), ("soccer", "ita.1"), ("soccer", "ger.1"), ("soccer", "fra.1"),
+           ("soccer", "usa.1"), ("soccer", "uefa.champions")]
+_books = None
+
+
+def american_to_prob(x):
+    try:
+        x = float(str(x).replace("+", "").strip())
+    except ValueError:
+        return None
+    if x == 0:
+        return None
+    return 100 / (x + 100) if x > 0 else -x / (-x + 100)
+
+
+def norm_team(s):
+    s = re.sub(r"[^a-z0-9 ]", " ", (s or "").lower().replace("st.", "state").replace("&", " and "))
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def team_ml(odds, side):
+    """Moneyline for 'home' or 'away' from ESPN's odds object (it uses a couple of layouts)."""
+    team = odds.get(f"{side}TeamOdds") or {}
+    if team.get("moneyLine") not in (None, ""):
+        return team["moneyLine"]
+    ml = (odds.get("moneyline") or {}).get(side) or {}
+    for k2 in ("close", "current", "open"):
+        v = (ml.get(k2) or {}).get("odds")
+        if v not in (None, ""):
+            return v
+    return None
+
+
+def book_lines():
+    """Pre-game de-vigged win probabilities from ESPN's sportsbook odds: list of games."""
+    global _books
+    if _books is not None:
+        return _books
+    games = []
+    for sport, league in LEAGUES:
+        extra = "&groups=50&limit=400" if "college" in league else ""
+        try:
+            d = FETCH(f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard?limit=400{extra}")
+        except Exception as e:
+            print("ESPN failed for", league, e)
+            continue
+        for ev in d.get("events") or []:
+            if ((ev.get("status") or {}).get("type") or {}).get("state") != "pre":
+                continue
+            comp = (ev.get("competitions") or [{}])[0]
+            odds = (comp.get("odds") or [None])[0]
+            if not odds:
+                continue
+            teams = {c.get("homeAway"): c.get("team") or {} for c in comp.get("competitors") or []}
+            probs = {side: american_to_prob(team_ml(odds, side)) for side in ("home", "away")}
+            draw = american_to_prob((odds.get("drawOdds") or {}).get("moneyLine"))
+            if not probs["home"] or not probs["away"]:
+                continue
+            total = probs["home"] + probs["away"] + (draw or 0)     # remove the bookmaker's margin
+            g = {"date": ev.get("date", ""), "league": league, "book": (odds.get("provider") or {}).get("name", "book"),
+                 "teams": []}
+            for side in ("home", "away"):
+                tm = teams.get(side, {})
+                names = {norm_team(tm.get(x)) for x in ("displayName", "shortDisplayName", "location", "name",
+                                                       "abbreviation")} - {""}
+                g["teams"].append((names, probs[side] / total))
+            games.append(g)
+    _books = games
+    return games
+
+
+def match_game(title, sub, kalshi_day):
+    """Find the sportsbook game for a Kalshi winner market 'A vs B' with YES on team `sub`."""
+    sides = [norm_team(x) for x in re.split(r"\s+(?:vs\.?|at|@)\s+", title.split(":")[0], flags=re.I)]
+    me = norm_team(sub)
+    if len(sides) != 2 or me not in sides:
+        return None
+    other = sides[1] if sides[0] == me else sides[0]
+
+    def exact(names, want):
+        return want in names
+
+    def loose(names, want):
+        return any(n.startswith(want + " ") or want.startswith(n + " ") for n in names)
+
+    games = []
+    for g in book_lines():
+        if kalshi_day and g["date"]:
+            gd = datetime.fromisoformat(g["date"].replace("Z", "+00:00")).date()
+            if abs((gd - kalshi_day).days) > 1:
+                continue
+        games.append(g)
+    for hit in (exact, lambda n, w: exact(n, w) or loose(n, w)):   # exact names first, then partial
+        found = []
+        for g in games:
+            a, b = g["teams"]
+            if hit(a[0], me) and hit(b[0], other):
+                found.append((a[1], g["book"]))
+            elif hit(b[0], me) and hit(a[0], other):
+                found.append((b[1], g["book"]))
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            return None   # ambiguous: skip rather than guess
+    return None
+
+
+def scan_books(db, markets, t):
+    for m in markets:
+        if m["category"] != "Sports" or ":" in m["title"] or not m["yes_sub"]:
+            continue   # winner markets only (props and spreads have a ":" in the title)
+        if " vs" not in m["title"].lower() and " at " not in m["title"].lower():
+            continue
+        dm = re.search(r"-(\d{2})([A-Z]{3})(\d{2})", m["event"])
+        day = (datetime(2000 + int(dm.group(1)), MONTHS[dm.group(2)], int(dm.group(3))).date()
+               if dm and dm.group(2) in MONTHS else None)
+        found = match_game(m["title"], m["yes_sub"], day)
+        if not found:
+            continue
+        fair, book = found
+        edge_trade(db, "vs_books", m, fair, t, f"{book} says {fair * 100:.0f}%", 0.04)
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
-    for fn in (scan_weather, scan_crypto, scan_fade_fav):
+    global _books
+    _books = None
+    for fn in (scan_weather, scan_crypto, scan_fade_fav, scan_books):
         try:
             fn(db, markets, t)
         except Exception as e:
