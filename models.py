@@ -466,6 +466,9 @@ def scan_weather_now(db, markets, t):
         hi_so_far, latest = obs
         if local.hour < 17 and latest > hi_so_far - 2:
             continue   # still near the peak before 5pm: it could climb more
+        mid = (m["ybid"] + m["yask"]) / 2
+        if not 0.10 <= mid <= 0.90:
+            continue   # market already near-certain: it has information we don't (e.g. the final report)
         # the official high can run a degree or two above hourly readings; it can't be lower
         fair = interval_prob(m, hi_so_far + 0.6, 0.9, floor_at=hi_so_far - 0.5)
         if fair is None:
@@ -548,13 +551,36 @@ def scan_families(db, markets, t):
             edge_trade(db, "families", r, fair, t, f"{token} ladder implies {fair * 100:.0f}%", 0.08)
 
 
+def scan_fade_fav_markets(db, markets, t):
+    """Calibration (7,500 markets): outside regular sports, 70-90c favorites won well below their price
+    (crypto, financials, economics, commodities). Buy NO on them within a day of closing, one per event."""
+    seen = set()
+    for m in markets:
+        if m["category"] not in ("Crypto", "Financials", "Economics", "Commodities"):
+            continue
+        hours = k.days_until(m["close"], t) * 24
+        mid = (m["ybid"] + m["yask"]) / 2 if m["ybid"] > 0 and m["yask"] > 0 else 0
+        if not (0.25 <= hours <= 24 and 0.70 <= mid <= 0.90 and m["yask"] - m["ybid"] <= 0.04):
+            continue
+        if m["event"] in seen or not k.can_buy_no(m):
+            continue
+        if db.execute("SELECT 1 FROM positions WHERE strategy='fade_fav_mkts' AND key LIKE ?",
+                      (m["event"] + ":%",)).fetchone():
+            continue
+        seen.add(m["event"])
+        qty = int(min(10 / m["nask"], m["ybid_sz"]))
+        if qty >= 1:
+            k.open_position(db, "fade_fav_mkts", f'{m["event"]}:{m["ticker"]}', [k.leg(m, "no", m["nask"], qty)],
+                            t, f"favorite at {mid * 100:.0f}c, {hours:.0f}h before close")
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
     global _books
     _books = None
     _obs.clear()
-    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_books, scan_families, scan_whales):
+    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales):
         try:
             fn(db, markets, t)
         except Exception as e:

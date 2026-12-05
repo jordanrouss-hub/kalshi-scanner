@@ -46,7 +46,8 @@ CFG = dict(
     # max open dollars per strategy, so one strategy can't use up the whole bankroll
     budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=75,
                  news_follow=125, news_fade=75, weather=100, crypto=100, fade_fav=100, vs_books=150,
-                 weather_now=100, whale=100, families=100),
+                 weather_now=100, whale=100, families=100,
+                 fade_fav_mkts=100),
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -63,7 +64,7 @@ CFG = dict(
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
 EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
-               "weather_now", "whale", "families")
+               "weather_now", "whale", "families", "fade_fav_mkts")
 
 # ---------------------------------------------------------------- helpers
 
@@ -639,6 +640,7 @@ LABELS = {
     "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
     "fade_fav": "8  Fade sports favorites", "vs_books": "9  Kalshi vs sportsbooks",
     "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "families": "12 Ladder vs ranges",
+    "fade_fav_mkts": "13 Fade favorites: markets",
 }
 
 
