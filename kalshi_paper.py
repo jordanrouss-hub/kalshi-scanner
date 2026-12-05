@@ -45,7 +45,7 @@ CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
     # max open dollars per strategy, so one strategy can't use up the whole bankroll
     budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=75,
-                 news_follow=125, news_fade=75, weather=100, crypto=100),
+                 news_follow=125, news_fade=75, weather=100, crypto=100, fade_fav=100),
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -61,7 +61,7 @@ CFG = dict(
     exit_take=0.99,        # cash-out version: sell once the contract can be sold for 99 cents
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
-EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto")
+EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav")
 
 # ---------------------------------------------------------------- helpers
 
@@ -137,6 +137,7 @@ def norm(m, ev, cats=None):
         name=(ev.get("title", "") + " | " + (m.get("yes_sub_title") or "")).strip(" |"),
         sub=(m.get("yes_sub_title") or "") + " " + (m.get("subtitle") or ""),
         title=ev.get("title", ""), yes_sub=m.get("yes_sub_title") or "",
+        expires=m.get("expected_expiration_time") or "", ybid_raw=m.get("yes_bid_dollars"),
         ybid=num(m.get("yes_bid_dollars")), yask=num(m.get("yes_ask_dollars")),
         nbid=num(m.get("no_bid_dollars")), nask=num(m.get("no_ask_dollars")),
         ybid_sz=num(m.get("yes_bid_size_fp")), yask_sz=num(m.get("yes_ask_size_fp")),
@@ -616,6 +617,7 @@ LABELS = {
     "thin": "4  Thin-market bids", "news_follow": "5a News: follow move",
     "news_fade": "5b News: fade move",
     "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
+    "fade_fav": "8  Fade sports favorites",
 }
 
 

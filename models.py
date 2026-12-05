@@ -181,7 +181,24 @@ def scan_crypto(db, markets, t):
 
 # ------------------------------------------------------------------ spread vs winner
 
+def same_game(win_ticker, spread_ticker):
+    """Winner and spread must come from the same league and game: KXNCAAWBGAME vs KXNCAAMBSPREAD
+    (women's vs men's basketball, same schools) must not match."""
+    ws, we = win_ticker.split("-")[0], win_ticker.split("-")[1] if "-" in win_ticker else ""
+    ss, se = spread_ticker.split("-")[0], spread_ticker.split("-")[1] if "-" in spread_ticker else ""
+
+    def league(series):
+        return re.sub(r"(GAME|WINNER|SPREAD)", "", series)
+    return we == se and league(ws) == league(ss)
+
+
 def scan_logic(db, markets, t, alerts):
+    # cancel any open spread-vs-win trade that pairs two different games
+    for pid, legs in db.execute("SELECT id, legs FROM positions WHERE strategy='arb_logic'"
+                                " AND status='open'").fetchall():
+        legs = json.loads(legs)
+        if len(legs) == 2 and not same_game(legs[0]["ticker"], legs[1]["ticker"]):
+            db.execute("UPDATE positions SET status='void' WHERE id=?", (pid,))
     winners = {}
     for m in markets:
         winners[(m["title"].strip().lower(), m["yes_sub"].strip().lower())] = m
@@ -196,7 +213,7 @@ def scan_logic(db, markets, t, alerts):
         if not mt:
             continue
         w = winners.get((win_title, mt.group(1).strip().lower()))
-        if not w or not (k.can_buy_yes(w) and k.can_buy_no(s)):
+        if not w or not same_game(w["ticker"], s["ticker"]) or not (k.can_buy_yes(w) and k.can_buy_no(s)):
             continue
         a, b = w["yask"], s["nask"]
         if a + b >= 1:
@@ -217,10 +234,35 @@ def scan_logic(db, markets, t, alerts):
                         t, note, locked=qty)
 
 
+# ------------------------------------------------------------------ fade sports favorites
+
+def scan_fade_fav(db, markets, t):
+    """Calibration study: sports contracts priced 70-90c won a few points less often than priced.
+    Buy NO on them 2-12 hours before the game is expected to finish. One per game, to limit overlap."""
+    seen = set()
+    for m in markets:
+        if m["category"] != "Sports" or not m["expires"]:
+            continue
+        hours = k.days_until(m["expires"], t) * 24
+        mid = (m["ybid"] + m["yask"]) / 2 if m["ybid"] > 0 and m["yask"] > 0 else 0
+        if not (2 <= hours <= 12 and 0.70 <= mid <= 0.90 and m["yask"] - m["ybid"] <= 0.03):
+            continue
+        if m["event"] in seen or not k.can_buy_no(m):
+            continue
+        if db.execute("SELECT 1 FROM positions WHERE strategy='fade_fav' AND key LIKE ?",
+                      (m["event"] + ":%",)).fetchone():
+            continue
+        seen.add(m["event"])
+        qty = int(min(10 / m["nask"], m["ybid_sz"]))
+        if qty >= 1:
+            k.open_position(db, "fade_fav", f'{m["event"]}:{m["ticker"]}', [k.leg(m, "no", m["nask"], qty)], t,
+                            f"favorite at {mid * 100:.0f}c, {hours:.0f}h before finish")
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
-    for fn in (scan_weather, scan_crypto):
+    for fn in (scan_weather, scan_crypto, scan_fade_fav):
         try:
             fn(db, markets, t)
         except Exception as e:
