@@ -607,6 +607,38 @@ def scan_fade_fav_markets(db, markets, t):
                             t, f"favorite at {mid * 100:.0f}c, {hours:.0f}h before close")
 
 
+# ------------------------------------------------------------------ back favorites near the finish
+
+def scan_back_fav(db, markets, t):
+    """Opposite-side results: outside sports, favorites priced 80-95c in the last few hours won more often
+    than priced (crypto fair value, fade-favorites and live weather all lost by betting against them).
+    Buy the favorite 15 minutes to 3 hours before close, one per event."""
+    seen = set()
+    for m in markets:
+        if m["category"].startswith("Sports"):
+            continue
+        hours = k.days_until(m["close"], t) * 24
+        if not 0.25 <= hours <= 3 or m["event"] in seen:
+            continue
+        if not (m["ybid"] > 0 and 0 < m["yask"] < 1 and m["yask"] - m["ybid"] <= 0.03):
+            continue
+        mid = (m["ybid"] + m["yask"]) / 2
+        if 0.80 <= mid <= 0.95 and k.can_buy_yes(m):
+            side, price, size = "yes", m["yask"], m["yask_sz"]
+        elif 0.05 <= mid <= 0.20 and k.can_buy_no(m):
+            side, price, size = "no", m["nask"], m["ybid_sz"]
+        else:
+            continue
+        if db.execute("SELECT 1 FROM positions WHERE strategy='back_fav' AND key LIKE ?",
+                      (m["event"] + ":%",)).fetchone():
+            continue
+        seen.add(m["event"])
+        qty = int(min(10 / price, size))
+        if qty >= 1:
+            k.open_position(db, "back_fav", f'{m["event"]}:{m["ticker"]}', [k.leg(m, side, price, qty)], t,
+                            f"favorite {side.upper()} @{price * 100:.0f}c, {hours * 60:.0f} min before close")
+
+
 # ------------------------------------------------------------------ calibration-driven edges
 
 _calib = {"mtime": None, "cells": {}}
@@ -680,7 +712,7 @@ def run_all(db, markets, t, alerts):
     global _books
     _books = None
     _obs.clear()
-    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib):
+    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav):
         try:
             fn(db, markets, t)
         except Exception as e:

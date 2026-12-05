@@ -60,7 +60,7 @@ CFG = dict(
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
 EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
-               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge")
+               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge", "back_fav")
 
 # ---------------------------------------------------------------- helpers
 
@@ -660,7 +660,7 @@ LABELS = {
     "fade_fav": "8  Fade sports favorites", "vs_books": "9  Kalshi vs sportsbooks",
     "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix)", "families": "12 Ladder vs ranges",
     "fade_fav_mkts": "13 Fade favorites: markets",
-    "calib_edge": "14 Calibration edges",
+    "calib_edge": "14 Calibration edges", "back_fav": "15 Back favorites near close",
 }
 
 
