@@ -1,0 +1,40 @@
+name: Kalshi calibration study
+
+on:
+  push:
+    branches: [main]
+    paths: [calibrate.py, .github/workflows/calibrate.yml]
+  schedule:
+    - cron: "17 13 * * *"   # daily, adds the newest settled markets
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-calibrate
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin calibration 2>/dev/null; then
+            git show origin/calibration:calibration.json > calibration.json 2>/dev/null || rm -f calibration.json
+          fi
+
+      - name: Look up settled markets and their earlier prices
+        run: python3 calibrate.py --days 14 --max 6000
+
+      - name: Save to the calibration branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp calibration.json calibration.html /tmp/out/
+          cd /tmp/out && git init -q -b calibration && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "calibration $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" calibration

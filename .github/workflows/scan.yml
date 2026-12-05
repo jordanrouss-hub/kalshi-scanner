@@ -36,6 +36,9 @@ jobs:
             python3 kalshi_paper.py dashboard --db $DB --out index.html
             rm -rf /tmp/out && mkdir -p /tmp/out
             cp $DB REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
+            # include the latest calibration study page on the site
+            git fetch -q --depth=1 origin calibration 2>/dev/null &&
+              git show origin/calibration:calibration.html > /tmp/out/calibration.html 2>/dev/null || true
             (cd /tmp/out && git init -q -b data && git add . &&
              git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
                commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)" &&
