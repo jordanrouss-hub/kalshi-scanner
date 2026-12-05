@@ -45,7 +45,8 @@ CFG = dict(
     bankroll=1000.0,       # imaginary starting cash
     # max open dollars per strategy, so one strategy can't use up the whole bankroll
     budgets=dict(arb_allno=75, arb_ladder=75, arb_logic=75, pick=75, longshot=150, thin=75,
-                 news_follow=125, news_fade=75, weather=100, crypto=100, fade_fav=100, vs_books=150),
+                 news_follow=125, news_fade=75, weather=100, crypto=100, fade_fav=100, vs_books=150,
+                 weather_now=100, whale=100, families=100),
     taker_fee=0.07,        # Kalshi taker fee rate (fee = rate * qty * p * (1-p), rounded up)
     maker_fee=0.0175,      # used for resting bids (conservative)
     arb_max_cost=50.0,     # max dollars per arb
@@ -61,7 +62,8 @@ CFG = dict(
     exit_take=0.99,        # cash-out version: sell once the contract can be sold for 99 cents
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
-EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books")
+EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
+               "weather_now", "whale", "families")
 
 # ---------------------------------------------------------------- helpers
 
@@ -130,9 +132,27 @@ def fetch_events():
         time.sleep(0.15)
 
 
+VIRTUAL = re.compile(r"\b(esoccer|ebasketball|efootball|ehockey|ecricket|virtual)\b", re.I)
+ESPORTS = re.compile(r"(\bmap \d|\bCS2\b|counter-strike|valorant|league of legends|\bLOL\b|dota|rainbow six|"
+                     r"\bR6\b|rocket league|overwatch|call of duty)", re.I)
+ESPORTS_SERIES = re.compile(r"^KX(CS2|LOL|VAL|DOTA|R6|RL|OW|COD)", re.I)
+
+
+def refine_category(cat, title, ticker=""):
+    """Kalshi files eSoccer and esports under Sports; split them out so they can be judged separately."""
+    if cat != "Sports":
+        return cat
+    if VIRTUAL.search(title or ""):
+        return "Sports: virtual"
+    if ESPORTS.search(title or "") or ESPORTS_SERIES.search(ticker or ""):
+        return "Sports: esports"
+    return cat
+
+
 def norm(m, ev, cats=None):
     return dict(
-        category=(cats or {}).get(ev.get("series_ticker", ""), "Other"),
+        category=refine_category((cats or {}).get(ev.get("series_ticker", ""), "Other"),
+                                 ev.get("title", ""), m.get("ticker", "")),
         ticker=m.get("ticker", ""), event=ev.get("event_ticker", ""),
         name=(ev.get("title", "") + " | " + (m.get("yes_sub_title") or "")).strip(" |"),
         sub=(m.get("yes_sub_title") or "") + " " + (m.get("subtitle") or ""),
@@ -618,6 +638,7 @@ LABELS = {
     "news_fade": "5b News: fade move",
     "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
     "fade_fav": "8  Fade sports favorites", "vs_books": "9  Kalshi vs sportsbooks",
+    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "families": "12 Ladder vs ranges",
 }
 
 

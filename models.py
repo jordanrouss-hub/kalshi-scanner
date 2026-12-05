@@ -241,7 +241,7 @@ def scan_fade_fav(db, markets, t):
     Buy NO on them 2-12 hours before the game is expected to finish. One per game, to limit overlap."""
     seen = set()
     for m in markets:
-        if m["category"] != "Sports" or not m["expires"]:
+        if not m["category"].startswith("Sports") or not m["expires"]:
             continue
         hours = k.days_until(m["expires"], t) * 24
         mid = (m["ybid"] + m["yask"]) / 2 if m["ybid"] > 0 and m["yask"] > 0 else 0
@@ -372,7 +372,7 @@ def match_game(title, sub, kalshi_day):
 
 def scan_books(db, markets, t):
     for m in markets:
-        if m["category"] != "Sports" or ":" in m["title"] or not m["yes_sub"]:
+        if m["category"] != "Sports" or ":" in m["title"] or not m["yes_sub"]:   # real games only
             continue   # winner markets only (props and spreads have a ":" in the title)
         if " vs" not in m["title"].lower() and " at " not in m["title"].lower():
             continue
@@ -386,12 +386,175 @@ def scan_books(db, markets, t):
         edge_trade(db, "vs_books", m, fair, t, f"{book} says {fair * 100:.0f}%", 0.04)
 
 
+# ------------------------------------------------------------------ weather nowcast (live observations)
+
+# settlement station and standard-time UTC offset for each city
+STATIONS = {
+    "new york": ("KNYC", -5), "nyc": ("KNYC", -5), "chicago": ("KMDW", -6), "miami": ("KMIA", -5),
+    "los angeles": ("KLAX", -8), "austin": ("KAUS", -6), "denver": ("KDEN", -7), "philadelphia": ("KPHL", -5),
+    "boston": ("KBOS", -5), "houston": ("KHOU", -6), "dallas": ("KDFW", -6), "atlanta": ("KATL", -5),
+    "seattle": ("KSEA", -8), "san francisco": ("KSFO", -8), "phoenix": ("KPHX", -7), "las vegas": ("KLAS", -8),
+    "washington": ("KDCA", -5), "dc": ("KDCA", -5), "minneapolis": ("KMSP", -6), "detroit": ("KDTW", -5),
+    "oklahoma city": ("KOKC", -6), "new orleans": ("KMSY", -6), "san antonio": ("KSAT", -6),
+    "nashville": ("KBNA", -6), "salt lake city": ("KSLC", -7), "portland": ("KPDX", -8),
+    "st. louis": ("KSTL", -6), "kansas city": ("KMCI", -6), "charlotte": ("KCLT", -5), "tampa": ("KTPA", -5),
+}
+_obs = {}
+
+
+def observed_today(station, offset, t):
+    """(max temp F since local midnight, latest temp F) from the station's live observations."""
+    key = (station, t.date())
+    if key not in _obs:
+        local = t + timedelta(hours=offset)
+        midnight_utc = datetime(local.year, local.month, local.day, tzinfo=timezone.utc) - timedelta(hours=offset)
+        try:
+            d = FETCH(f"https://api.weather.gov/stations/{station}/observations?start="
+                      + midnight_utc.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            temps = []
+            for f in d.get("features") or []:
+                pr = f.get("properties") or {}
+                c = (pr.get("temperature") or {}).get("value")
+                if c is not None:
+                    temps.append((pr.get("timestamp", ""), c * 9 / 5 + 32))
+            temps.sort()
+            _obs[key] = (max(x for _, x in temps), temps[-1][1]) if temps else None
+        except Exception as e:
+            print("observations failed for", station, e)
+            _obs[key] = None
+    return _obs[key]
+
+
+def interval_prob(m, mu, sd, floor_at=None):
+    """Like bracket_prob, but the outcome can't end below floor_at (the high already observed)."""
+    st, lo, hi = m["strike_type"], m["floor"], m["cap"]
+    if st == "between" and lo is not None and hi is not None:
+        a, b = lo - 0.5, hi + 0.5
+    elif st in ("greater", "greater_or_equal") and lo is not None:
+        a, b = (lo - 0.5 if st == "greater_or_equal" else lo + 0.5), float("inf")
+    elif st in ("less", "less_or_equal") and hi is not None:
+        a, b = float("-inf"), (hi + 0.5 if st == "less_or_equal" else hi - 0.5)
+    else:
+        return None
+    cdf = lambda x: 0.0 if x == float("-inf") else 1.0 if x == float("inf") else ncdf((x - mu) / sd)
+    if floor_at is None:
+        return cdf(b) - cdf(a)
+    lo_cut = floor_at
+    if b <= lo_cut:
+        return 0.0
+    denom = 1 - cdf(lo_cut)
+    return (cdf(b) - cdf(max(a, lo_cut))) / denom if denom > 1e-9 else None
+
+
+def scan_weather_now(db, markets, t):
+    for m in markets:
+        title = m["title"].lower()
+        if "highest temperature" not in title:
+            continue
+        city = next((c for c in sorted(STATIONS, key=len, reverse=True) if c in title), None)
+        dm = re.search(r"-(\d{2})([A-Z]{3})(\d{2})", m["event"])
+        if not city or not dm or dm.group(2) not in MONTHS:
+            continue
+        station, offset = STATIONS[city]
+        local = t + timedelta(hours=offset)
+        day = datetime(2000 + int(dm.group(1)), MONTHS[dm.group(2)], int(dm.group(3))).date()
+        if day != local.date() or local.hour < 15:
+            continue   # same day, from 3pm local, when the high has usually happened
+        obs = observed_today(station, offset, t)
+        if not obs:
+            continue
+        hi_so_far, latest = obs
+        if local.hour < 17 and latest > hi_so_far - 2:
+            continue   # still near the peak before 5pm: it could climb more
+        # the official high can run a degree or two above hourly readings; it can't be lower
+        fair = interval_prob(m, hi_so_far + 0.6, 0.9, floor_at=hi_so_far - 0.5)
+        if fair is None:
+            continue
+        edge_trade(db, "weather_now", m, fair, t, f"{station} high so far {hi_so_far:.0f}F, now {latest:.0f}F", 0.12)
+
+# ------------------------------------------------------------------ follow the big money
+
+def scan_whales(db, markets, t):
+    by_ticker = {m["ticker"]: m for m in markets}
+    row = db.execute("SELECT v FROM meta WHERE k='trades_ts'").fetchone()
+    since = int(float(row[0])) if row else int(t.timestamp()) - 600
+    now_ts = int(t.timestamp())
+    cursor, pages, seen = "", 0, set()
+    while pages < 10:
+        p = {"min_ts": since, "limit": 1000}
+        if cursor:
+            p["cursor"] = cursor
+        d = k.GET("/markets/trades", p)
+        for tr in d.get("trades") or []:
+            m = by_ticker.get(tr.get("ticker"))
+            if not m or tr["ticker"] in seen:
+                continue
+            side = tr.get("taker_outcome_side") or tr.get("taker_side")
+            count = k.num(tr.get("count_fp") or tr.get("count"))
+            price = k.num(tr.get("yes_price_dollars") if side == "yes" else tr.get("no_price_dollars"))
+            if side not in ("yes", "no") or not 0 < price < 1:
+                continue
+            notional = count * price
+            day_dollars = m["vol24"] * 0.5            # rough dollar volume over the last day
+            if notional < 300 or day_dollars > 20000 or notional < 0.10 * day_dollars:
+                continue   # want one big bet, in a quiet market, that is large for that market
+            ask, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
+            if not 0 < ask < 1 or ask > price + 0.03 or ask > 0.95:
+                continue   # price already ran away, or nothing left to win
+            seen.add(tr["ticker"])
+            qty = int(min(10 / ask, size))
+            if qty >= 1:
+                k.open_position(db, "whale", tr["ticker"], [k.leg(m, side, ask, qty)], t,
+                                f"followed ${notional:,.0f} {side.upper()} trade @{price * 100:.0f}c")
+        cursor = d.get("cursor") or ""
+        pages += 1
+        if not cursor:
+            break
+    db.execute("INSERT OR REPLACE INTO meta VALUES('trades_ts', ?)", (str(now_ts),))
+
+# ------------------------------------------------------------------ families that disagree
+
+def scan_families(db, markets, t):
+    """Kalshi lists some things two ways at the same expiry: an 'above X' ladder and 'between X and Y' ranges.
+    Build a probability curve from the ladder and price each range from it."""
+    groups = {}
+    for m in markets:
+        token = (m["title"].split() or [""])[0].upper()
+        if m["close"] and token:
+            groups.setdefault((m["close"], token), []).append(m)
+    for (close, token), ms in groups.items():
+        ladder = [m for m in ms if m["strike_type"] in ("greater", "greater_or_equal") and m["floor"] is not None
+                  and m["ybid"] > 0 and 0 < m["yask"] < 1 and m["yask"] - m["ybid"] <= 0.06]
+        ranges = [m for m in ms if m["strike_type"] == "between" and m["floor"] is not None and m["cap"] is not None]
+        if len(ladder) < 4 or not ranges or len({m["event"] for m in ladder}) != 1:
+            continue
+        if {m["event"] for m in ranges} & {m["event"] for m in ladder}:
+            continue   # want two different listings of the same thing
+        pts = sorted(((float(m["floor"]), (m["ybid"] + m["yask"]) / 2) for m in ladder))
+        if any(b[1] > a[1] + 0.02 for a, b in zip(pts, pts[1:])):
+            continue   # ladder itself out of order: leave it to the ladder check
+
+        def above(x):
+            if x <= pts[0][0] or x >= pts[-1][0]:
+                return None
+            for (x0, p0), (x1, p1) in zip(pts, pts[1:]):
+                if x0 <= x <= x1:
+                    return p0 + (p1 - p0) * (x - x0) / (x1 - x0)
+        for r in ranges:
+            a, b = above(float(r["floor"])), above(float(r["cap"]))
+            if a is None or b is None:
+                continue
+            fair = max(0.0, a - b)
+            edge_trade(db, "families", r, fair, t, f"{token} ladder implies {fair * 100:.0f}%", 0.08)
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
     global _books
     _books = None
-    for fn in (scan_weather, scan_crypto, scan_fade_fav, scan_books):
+    _obs.clear()
+    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_books, scan_families, scan_whales):
         try:
             fn(db, markets, t)
         except Exception as e:

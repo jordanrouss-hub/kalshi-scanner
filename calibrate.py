@@ -16,7 +16,7 @@ import os
 import random
 import time
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import kalshi_paper as k
 
@@ -75,7 +75,7 @@ def snapshots(m):
         yb = k.num((best.get("yes_bid") or {}).get("close_dollars"))
         ya = k.num((best.get("yes_ask") or {}).get("close_dollars"))
         if yb > 0 and 0 < ya < 1 and ya - yb <= 0.10:   # skip empty or very wide books
-            out[h] = (round(yb, 4), round(ya, 4))
+            out[h] = (round(yb, 4), round(ya, 4), target)
     return out
 
 
@@ -98,9 +98,14 @@ def collect(days, limit, existing):
             print("skip", m["ticker"], e)
             continue
         series = m["event_ticker"].split("-")[0]
-        for h, (yb, ya) in snaps.items():
-            new.append(dict(ticker=m["ticker"], cat=cats.get(series, "Other"), h=h, ybid=yb, yask=ya,
-                            yes=1 if m["result"] == "yes" else 0, close=m.get("close_time", "")))
+        title = m.get("title") or ""
+        cat = k.refine_category(cats.get(series, "Other"), title + " " + (m.get("yes_sub_title") or ""),
+                                m["ticker"])
+        for h, (yb, ya, ts) in snaps.items():
+            new.append(dict(ticker=m["ticker"], cat=cat, h=h, ybid=yb, yask=ya,
+                            yes=1 if m["result"] == "yes" else 0, close=m.get("close_time", ""),
+                            ts=ts, st=m.get("strike_type"), floor=m.get("floor_strike"),
+                            cap=m.get("cap_strike"), title=title[:120]))
         if i % 200 == 0:
             print(f"  {i}/{len(markets)}")
         time.sleep(0.08)
@@ -130,6 +135,86 @@ def bucket_rows(rows, buckets):
 
 def fmt_c(x):
     return f"{x * 100:+.1f}&cent;"
+
+
+def is_round(v):
+    """50,000 / 45,000 / 150 / 70 / 75 count as round; 49,750 / 72 / 3.25 don't. None if no strike."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    if v != int(v):
+        return False
+    v, d = int(v), len(str(int(v)))
+    if d < 2:
+        return False
+    if d == 2:
+        return v % 5 == 0
+    return v % (5 * 10 ** (d - 2)) == 0
+
+
+def summary_row(label, rs):
+    s = stats(rs)
+    if not s or s["n"] < 30:
+        return ""
+    mid = [r for r in rs if 0.6 <= (r["ybid"] + r["yask"]) / 2 < 0.9]
+    low = [r for r in rs if 0.1 <= (r["ybid"] + r["yask"]) / 2 < 0.4]
+    err = 0.0
+    for b, bs in bucket_rows(rs, COARSE):
+        if bs:
+            err += abs(bs["rate"] - bs["mid"]) * bs["n"]
+    err /= s["n"]
+    sm, sl = stats(mid), stats(low)
+    cell = lambda st, key: (f'<td class="{"pos" if st and st[key] > 0 else "neg"}">{fmt_c(st[key])}</td>'
+                            if st and st["n"] >= 20 else '<td class="muted">-</td>')
+    return (f"<tr><td>{label}</td><td>{s['n']}</td><td>{err * 100:.1f} pts</td>"
+            f"{cell(sm, 'ev_no')}{cell(sl, 'ev_yes')}</tr>")
+
+
+def extra_sections(records, table, lab):
+    out = []
+    # round-number bias
+    rnd, other = [], []
+    for r in records:
+        if "floor" not in r:
+            continue
+        flags = [is_round(r.get("floor")), is_round(r.get("cap"))]
+        flag = True if True in flags else (False if False in flags else None)
+        if flag is True:
+            rnd.append(r)
+        elif flag is False:
+            other.append(r)
+    if rnd and other:
+        out.append("<h2>Round-number strikes</h2><p class='muted'>Contracts whose cutoff is a round number "
+                   "(50,000 or 70&deg;) vs everything else. If people overpay for round numbers, YES on round "
+                   "strikes wins less often than priced.</p>")
+        out.append("<h3>Round strikes</h3>" + table(bucket_rows(rnd, COARSE), lab))
+        out.append("<h3>Other strikes</h3>" + table(bucket_rows(other, COARSE), lab))
+    # time of day / weekday (Eastern time)
+    timed = [r for r in records if r.get("ts")]
+    if timed:
+        def et(r):
+            return datetime.fromtimestamp(r["ts"], timezone.utc) - timedelta(hours=5)
+        slices = [("Overnight (midnight-6am ET)", lambda d: d.hour < 6),
+                  ("Morning (6am-noon ET)", lambda d: 6 <= d.hour < 12),
+                  ("Afternoon (noon-6pm ET)", lambda d: 12 <= d.hour < 18),
+                  ("Evening (6pm-midnight ET)", lambda d: d.hour >= 18),
+                  ("Weekdays", lambda d: d.weekday() < 5), ("Weekends", lambda d: d.weekday() >= 5)]
+        rows = "".join(summary_row(lbl, [r for r in timed if fn(et(r))]) for lbl, fn in slices)
+        out.append("<h2>When are prices least accurate?</h2><p class='muted'>Mispricing = average gap between "
+                   "price and how often contracts actually won. Also shown: profit per contract buying NO on "
+                   "60&ndash;90&cent; favorites, and buying YES on 10&ndash;40&cent; underdogs.</p>"
+                   "<div class='scroll'><table><tr><th>When</th><th>Samples</th><th>Mispricing</th>"
+                   f"<th>NO on favorites</th><th>YES on underdogs</th></tr>{rows}</table></div>")
+    # category summary including virtual sports and esports
+    cats = sorted({r["cat"] for r in records})
+    rows = "".join(summary_row(html.escape(c), [r for r in records if r["cat"] == c]) for c in cats)
+    out.append("<h2>By category (incl. virtual sports and esports)</h2>"
+               "<div class='scroll'><table><tr><th>Category</th><th>Samples</th><th>Mispricing</th>"
+               f"<th>NO on favorites</th><th>YES on underdogs</th></tr>{rows}</table></div>")
+    return "".join(out)
 
 
 def render(records):
@@ -166,6 +251,7 @@ def render(records):
         rs = [r for r in records if r["h"] == h]
         sections.append(f"<h2>{h} hour{'s' if h > 1 else ''} before resolution</h2>"
                         f"{table(bucket_rows(rs, COARSE), lab)}")
+    sections.append(extra_sections(records, table, lab))
     counts = {}
     for r in records:
         counts[r["cat"]] = counts.get(r["cat"], 0) + 1
@@ -179,7 +265,7 @@ def render(records):
 <style>
 body {{ margin:0; font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:#1f2328; background:#f6f8fa; }}
 main {{ max-width:980px; margin:0 auto; padding:20px 14px 60px; }} h1 {{ font-size:22px; margin:0 0 4px; }}
-h2 {{ font-size:17px; margin:26px 0 8px; }} .muted {{ color:#656d76; font-size:12px; }}
+h2 {{ font-size:17px; margin:26px 0 8px; }} h3 {{ font-size:14px; margin:14px 0 6px; }} .muted {{ color:#656d76; font-size:12px; }}
 .scroll {{ overflow-x:auto; background:#fff; border:1px solid #d8dee4; border-radius:10px; }}
 table {{ border-collapse:collapse; width:100%; font-size:14px; }}
 th, td {{ text-align:left; padding:7px 10px; border-bottom:1px solid #d8dee4; white-space:nowrap; }}
@@ -202,7 +288,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--max", type=int, default=6000)
-    ap.add_argument("--data", default="calibration.json")
+    ap.add_argument("--data", default="calibration_v2.json")
     ap.add_argument("--out", default="calibration.html")
     a = ap.parse_args()
     existing = []

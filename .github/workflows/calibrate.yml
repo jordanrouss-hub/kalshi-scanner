@@ -25,15 +25,15 @@ jobs:
       - name: Load earlier results
         run: |
           if git fetch --depth=1 origin calibration 2>/dev/null; then
-            git show origin/calibration:calibration.json > calibration.json 2>/dev/null || rm -f calibration.json
+            git show origin/calibration:calibration_v2.json > calibration_v2.json 2>/dev/null || rm -f calibration_v2.json
           fi
 
       - name: Look up settled markets and their earlier prices
-        run: python3 calibrate.py --days 14 --max 6000
+        run: python3 calibrate.py --days 14 --max 8000
 
       - name: Save to the calibration branch
         run: |
-          rm -rf /tmp/out && mkdir -p /tmp/out && cp calibration.json calibration.html /tmp/out/
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp calibration_v2.json calibration.html /tmp/out/
           cd /tmp/out && git init -q -b calibration && git add . &&
           git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
             commit -qm "calibration $(date -u +%Y-%m-%dT%H:%MZ)" &&
