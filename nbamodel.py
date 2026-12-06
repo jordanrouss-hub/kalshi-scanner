@@ -228,6 +228,7 @@ def predict(games):
     last_days, cur_season = {}, 0
     team_log, player_log = {}, {}          # team -> recent games' player sets; player -> recent (min, gs)
     fits, fit_day = {}, None
+    miss_log = {}
     for g in games:
         if not g["done"]:
             continue
@@ -243,7 +244,11 @@ def predict(games):
             g[f"b2b_{side}"] = bool(ds) and ds[-1] == d - timedelta(days=1)
             g[f"rest_{side}"] = min((d - ds[-1]).days, 4) if ds else 4
             g[f"three4_{side}"] = len([x for x in ds if (d - x).days <= 3]) >= 2
-            g[f"miss_{side}"] = missing_value(t, g, team_log, player_log)
+            mv = missing_value(t, g, team_log, player_log)
+            hist = miss_log.get(t, [])
+            # news, not old news: ratings already reflect long absences, so use today's missing minus the recent norm
+            g[f"miss_{side}"] = None if mv is None else round(mv - (sum(hist) / len(hist) if hist else 0), 2)
+            g[f"missraw_{side}"] = mv
         g["alt"] = h in ALTITUDE
         # elo
         rh, ra = elo.get(h, 1500), elo.get(a, 1500)
@@ -265,7 +270,10 @@ def predict(games):
         mult = math.log(abs(mov) + 1) * 2.2 / ((diff if won else -diff) * 0.001 + 2.2)
         delta = 20 * mult * (won - g["elo"])
         elo[h], elo[a] = rh + delta, ra - delta
-        for t in (h, a):
+        for t, side in ((h, "h"), (a, "a")):
+            if g.get(f"missraw_{side}") is not None:
+                miss_log.setdefault(t, []).append(g[f"missraw_{side}"])
+                miss_log[t] = miss_log[t][-10:]
             last_days.setdefault(t, []).append(d)
             last_days[t] = last_days[t][-4:]
             rows = (g.get("box") or {}).get(t)
@@ -306,7 +314,7 @@ def feat_row(x, feats):
 
 
 FEATURES = {"margin": ["hca", "b2b"],
-            "full": ["hca", "b2b", "rest", "three4", "alt", "miss"]}
+            "full": ["hca", "b2b", "rest", "three4", "miss"]}
 
 
 def fit_ratings(played, g, feats):
@@ -503,7 +511,7 @@ Every prediction uses only games already played. <a href="index.html">Back to sc
 <p class="muted">Fitted on the first 60% of games, tested on the rest. If the model has an edge, its weight is clearly above 0 and the blended Brier beats Kalshi alone.</p>
 <table>{blend_rows}</table>
 <h2>What the full model learned (points for the home team)</h2>
-<p class="muted">miss = per point of missing regulars' Game Score; b2b / three4 = opponent tired; rest = extra day of rest; alt = Denver/Utah home.</p>
+<p class="muted">miss = per point of missing regulars' Game Score; b2b / three4 = opponent tired; rest = extra day of rest; miss is measured against the team's usual missing over its last 10 games.</p>
 <table>{"".join(row(n_, v) for n_, v in res.get("coefficients", {}).items())}</table>
 <h2>Paper bets when the model beats Kalshi's ask</h2>
 <p class="muted">Bought at the ask an hour before tip, Kalshi taker fee included. P&amp;L per 100 contracts per bet.</p>
