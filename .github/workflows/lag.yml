@@ -1,0 +1,40 @@
+name: Kalshi lag study
+
+on:
+  push:
+    branches: [main]
+    paths: [lag.py, .github/workflows/lag.yml]
+  schedule:
+    - cron: "47 14 * * *"   # daily, adds the newest settled markets
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-lag
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  lag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin lag 2>/dev/null; then
+            git show origin/lag:lag.json > lag.json 2>/dev/null || rm -f lag.json
+          fi
+
+      - name: Measure how fast decided markets catch up
+        run: python3 lag.py --days 10 --max 5000
+
+      - name: Save to the lag branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp lag.json lag.html /tmp/out/
+          cd /tmp/out && git init -q -b lag && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "lag $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" lag
