@@ -813,7 +813,11 @@ def update_virtual_history(db, t):
 def virtual_ratings(db):
     """Elo rating per player per game type, plus how often games end in a tie."""
     ratings, games, ties, total = {}, {}, {}, {}
-    for series, p1, p2, result in db.execute("SELECT series, p1, p2, result FROM virt_results ORDER BY close"):
+    try:
+        rows = db.execute("SELECT series, p1, p2, result FROM virt_results ORDER BY close").fetchall()
+    except Exception:
+        rows = []   # no history downloaded yet
+    for series, p1, p2, result in rows:
         r1, r2 = ratings.get((series, p1), 1500.0), ratings.get((series, p2), 1500.0)
         e1 = 1 / (1 + 10 ** ((r2 - r1) / 400))
         s1 = 1.0 if result == "p1" else 0.0 if result == "p2" else 0.5
