@@ -225,26 +225,33 @@ async def watch_deadline(db, coin, event, close):
         db.commit()
 
 
-def settle(db):
+def fetch_results(tickers):
+    """Network part only (safe to run in a background thread): {ticker: 'yes'/'no'} for settled markets."""
+    res = {}
+    for i in range(0, len(tickers), 50):
+        d = k.GET("/markets", {"tickers": ",".join(tickers[i:i + 50]), "limit": 100})
+        for m in d.get("markets") or []:
+            if m.get("result") in ("yes", "no"):
+                res[m["ticker"]] = m["result"]
+    return res
+
+
+async def settle(db):
+    """Database work stays on the main thread (SQLite rule); only the lookup runs in the background."""
     rows = db.execute("SELECT id, ticker, side, qty FROM trades WHERE result IS NULL AND close < ?",
                       (datetime.fromtimestamp(time.time() - 120, timezone.utc).isoformat(),)).fetchall()
     if not rows:
         return
-    tickers = sorted({r[1] for r in rows})
-    res = {}
-    for i in range(0, len(tickers), 50):
-        try:
-            d = k.GET("/markets", {"tickers": ",".join(tickers[i:i + 50]), "limit": 100})
-        except Exception as e:
-            print("settle lookup failed:", e)
-            return
-        for m in d.get("markets") or []:
-            if m.get("result") in ("yes", "no"):
-                res[m["ticker"]] = m["result"]
+    try:
+        res = await asyncio.to_thread(fetch_results, sorted({r[1] for r in rows}))
+    except Exception as e:
+        print("settle lookup failed:", e)
+        return
     for tid, tk, side, qty in rows:
         if tk in res:
             db.execute("UPDATE trades SET result=?, payout=? WHERE id=?", (res[tk], qty if res[tk] == side else 0, tid))
     db.commit()
+
 
 # ---------------------------------------------------------------- report
 
@@ -337,11 +344,11 @@ async def main_loop(minutes):
             del watching[ev]
             last_lookup = 0   # move on to the next deadline
         if now - last_settle > 300:
-            await asyncio.to_thread(settle, db)
+            await settle(db)
             report(db)
             last_settle = now
         await asyncio.sleep(1)
-    await asyncio.to_thread(settle, db)
+    await settle(db)
     report(db)
 
 

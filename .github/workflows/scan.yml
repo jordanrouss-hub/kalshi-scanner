@@ -44,15 +44,15 @@ jobs:
             cp $DB REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
             # include the latest calibration study page on the site
             git fetch -q --depth=1 origin calibration 2>/dev/null &&
-              git show origin/calibration:calibration.html > /tmp/out/calibration.html 2>/dev/null || true
+              git show origin/calibration:calibration.html > /tmp/calibration.tmp 2>/dev/null && [ -s /tmp/calibration.tmp ] && mv /tmp/calibration.tmp /tmp/out/calibration.html || true
             git fetch -q --depth=1 origin lag 2>/dev/null &&
-              git show origin/lag:lag.html > /tmp/out/lag.html 2>/dev/null || true
+              git show origin/lag:lag.html > /tmp/lag.tmp 2>/dev/null && [ -s /tmp/lag.tmp ] && mv /tmp/lag.tmp /tmp/out/lag.html || true
             git fetch -q --depth=1 origin inplay 2>/dev/null &&
-              git show origin/inplay:inplay.html > /tmp/out/inplay.html 2>/dev/null || true
+              git show origin/inplay:inplay.html > /tmp/inplay.tmp 2>/dev/null && [ -s /tmp/inplay.tmp ] && mv /tmp/inplay.tmp /tmp/out/inplay.html || true
             git fetch -q --depth=1 origin markouts 2>/dev/null &&
-              git show origin/markouts:markouts.html > /tmp/out/markouts.html 2>/dev/null || true
+              git show origin/markouts:markouts.html > /tmp/markouts.tmp 2>/dev/null && [ -s /tmp/markouts.tmp ] && mv /tmp/markouts.tmp /tmp/out/markouts.html || true
             git fetch -q --depth=1 origin fastbot 2>/dev/null &&
-              git show origin/fastbot:fastbot.html > /tmp/out/fastbot.html 2>/dev/null || true
+              git show origin/fastbot:fastbot.html > /tmp/fastbot.tmp 2>/dev/null && [ -s /tmp/fastbot.tmp ] && mv /tmp/fastbot.tmp /tmp/out/fastbot.html || true
             (cd /tmp/out && git init -q -b data && git add . &&
              git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
                commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)" &&
