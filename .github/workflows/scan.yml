@@ -53,6 +53,8 @@ jobs:
               git show origin/markouts:markouts.html > /tmp/markouts.tmp 2>/dev/null && [ -s /tmp/markouts.tmp ] && mv /tmp/markouts.tmp /tmp/out/markouts.html || true
             git fetch -q --depth=1 origin fastbot 2>/dev/null &&
               git show origin/fastbot:fastbot.html > /tmp/fastbot.tmp 2>/dev/null && [ -s /tmp/fastbot.tmp ] && mv /tmp/fastbot.tmp /tmp/out/fastbot.html || true
+            git fetch -q --depth=1 origin gridbot 2>/dev/null &&
+              git show origin/gridbot:gridbot.html > /tmp/gridbot.tmp 2>/dev/null && [ -s /tmp/gridbot.tmp ] && mv /tmp/gridbot.tmp /tmp/out/gridbot.html || true
             (cd /tmp/out && git init -q -b data && git add . &&
              git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
                commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)" &&

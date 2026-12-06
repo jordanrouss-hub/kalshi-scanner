@@ -1,0 +1,53 @@
+name: Grid bot (paper)
+
+on:
+  schedule:
+    - cron: "53 * * * *"   # hourly backup start; each job runs ~5.5 hours
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [gridbot.py, .github/workflows/gridbot.yml]
+
+concurrency:
+  group: kalshi-gridbot
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: write
+
+jobs:
+  gridbot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the websocket library
+        run: pip install --quiet websockets
+
+      - name: Load saved results
+        run: |
+          if git fetch --depth=1 origin gridbot 2>/dev/null; then
+            git show origin/gridbot:gridbot.json > gridbot.json 2>/dev/null || rm -f gridbot.json
+          fi
+
+      - name: Run the bot (saves every 10 minutes)
+        run: |
+          save() {
+            [ -f gridbot.json ] || return 0
+            rm -rf /tmp/out && mkdir -p /tmp/out && cp gridbot.json /tmp/out/
+            [ -f gridbot.html ] && cp gridbot.html /tmp/out/
+            (cd /tmp/out && git init -q -b gridbot && git add . &&
+             git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+               commit -qm "gridbot $(date -u +%Y-%m-%dT%H:%MZ)" &&
+             git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gridbot) \
+              || echo "save failed, will retry"
+          }
+          python3 -u gridbot.py --minutes 330 &
+          BOT=$!
+          while kill -0 $BOT 2>/dev/null; do
+            sleep 600
+            save
+          done
+          wait $BOT || echo "bot exited with an error"
+          save
