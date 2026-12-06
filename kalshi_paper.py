@@ -740,6 +740,11 @@ def report(db, out=None):
     if det[0]:
         p(f"Arb gaps seen: {det[0]} (avg {det[1]:.1f} scans open, max {det[2]})."
           " 1 scan means it closed before the next scan.")
+    bd = db.execute("SELECT v FROM meta WHERE k='books_diag'").fetchone()
+    if bd:
+        d = json.loads(bd[0])
+        p(f"Sportsbook check (last scan with games): {d['matched']} Kalshi markets matched to {d['books_games']}"
+          f" pre-game book lines; median price gap {d['median_gap'] * 100:.1f}c, {d['over_4c']} gaps of 4c+.")
     rv = db.execute("SELECT COUNT(*), SUM(result IS NOT NULL),"
                     " SUM(result IS NOT NULL AND result<>fav_side) FROM review").fetchone()
     if rv[0]:

@@ -363,9 +363,9 @@ def match_game(title, sub, kalshi_day, league=None):
         for g in games:
             a, b = g["teams"]
             if hit(a[0], me) and hit(b[0], other):
-                found.append((a[1], g["book"]))
+                found.append((a[1], g["book"], g["date"]))
             elif hit(b[0], me) and hit(a[0], other):
-                found.append((b[1], g["book"]))
+                found.append((b[1], g["book"], g["date"]))
         if len(found) == 1:
             return found[0]
         if len(found) > 1:
@@ -388,7 +388,7 @@ def kalshi_league(event_ticker):
 
 
 def scan_books(db, markets, t):
-    done = set()
+    done, gaps = set(), []
     for m in markets:
         if m["category"] != "Sports" or ":" in m["title"] or not m["yes_sub"]:   # real games only
             continue   # winner markets only (props and spreads have a ":" in the title)
@@ -406,12 +406,26 @@ def scan_books(db, markets, t):
         found = match_game(m["title"], m["yes_sub"], day, league)
         if not found:
             continue
-        fair, book = found
+        fair, book, start = found
+        try:
+            starts_in = (datetime.fromisoformat(start.replace("Z", "+00:00")) - t).total_seconds() / 60
+        except ValueError:
+            continue
+        if starts_in < 15:
+            continue   # game starting or under way: Kalshi prices the live score, the book line is stale
+        if not (m["ybid"] > 0 and 0 < m["yask"] < 1):
+            continue
         mid = (m["ybid"] + m["yask"]) / 2
+        gaps.append(abs(fair - mid))
         if abs(fair - mid) > 0.25:
-            continue   # a gap this big means a bad match or a game already under way
+            continue   # a gap this big means a bad match
         done.add(m["event"])
-        edge_trade(db, "vs_books", m, fair, t, f"{book} says {fair * 100:.0f}%", 0.04)
+        edge_trade(db, "vs_books", m, fair, t, f"{book} says {fair * 100:.0f}%, starts in {starts_in:.0f} min", 0.04)
+    if gaps:
+        gaps.sort()
+        db.execute("INSERT OR REPLACE INTO meta VALUES('books_diag', ?)",
+                   (json.dumps({"ts": t.isoformat(), "matched": len(gaps), "books_games": len(book_lines()),
+                                "median_gap": gaps[len(gaps) // 2], "over_4c": sum(g >= 0.04 for g in gaps)}),))
 
 
 # ------------------------------------------------------------------ weather nowcast (live observations)
