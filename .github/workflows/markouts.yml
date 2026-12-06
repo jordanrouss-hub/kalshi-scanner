@@ -1,0 +1,40 @@
+name: Kalshi markout study
+
+on:
+  push:
+    branches: [main]
+    paths: [markouts.py, .github/workflows/markouts.yml]
+  schedule:
+    - cron: "37 15 * * *"   # daily, adds the newest settled markets
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-markouts
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  markouts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin markouts 2>/dev/null; then
+            git show origin/markouts:markouts.json > markouts.json 2>/dev/null || rm -f markouts.json
+          fi
+
+      - name: Measure where prices go after each trade
+        run: python3 markouts.py --days 7 --max 1500
+
+      - name: Save to the markouts branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp markouts.json markouts.html /tmp/out/
+          cd /tmp/out && git init -q -b markouts && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "markouts $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" markouts

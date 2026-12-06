@@ -105,7 +105,8 @@ def collect(days, limit, existing):
             new.append(dict(ticker=m["ticker"], cat=cat, h=h, ybid=yb, yask=ya,
                             yes=1 if m["result"] == "yes" else 0, close=m.get("close_time", ""),
                             ts=ts, st=m.get("strike_type"), floor=m.get("floor_strike"),
-                            cap=m.get("cap_strike"), title=title[:120]))
+                            cap=m.get("cap_strike"), title=title[:120],
+                            opened=(k.parse_ts(m.get("open_time") or "") or datetime(1970, 1, 1, tzinfo=timezone.utc)).timestamp()))
         if i % 200 == 0:
             print(f"  {i}/{len(markets)}")
         time.sleep(0.08)
@@ -207,6 +208,19 @@ def extra_sections(records, table, lab):
                    "price and how often contracts actually won. Also shown: profit per contract buying NO on "
                    "60&ndash;90&cent; favorites, and buying YES on 10&ndash;40&cent; underdogs.</p>"
                    "<div class='scroll'><table><tr><th>When</th><th>Samples</th><th>Mispricing</th>"
+                   f"<th>NO on favorites</th><th>YES on underdogs</th></tr>{rows}</table></div>")
+    # market age: are freshly listed markets priced worse?
+    aged = [r for r in records if r.get("opened") and r.get("ts") and r["opened"] > 0]
+    if aged:
+        def age_h(r):
+            return (r["ts"] - r["opened"]) / 3600
+        bands = [("Under 6 hours old", lambda a: a < 6), ("6-24 hours", lambda a: 6 <= a < 24),
+                 ("1-3 days", lambda a: 24 <= a < 72), ("3-14 days", lambda a: 72 <= a < 336),
+                 ("2+ weeks", lambda a: a >= 336)]
+        rows = "".join(summary_row(lbl, [r for r in aged if fn(age_h(r))]) for lbl, fn in bands)
+        out.append("<h2>How old was the market?</h2><p class='muted'>Freshly listed markets have fewer traders. "
+                   "If they're priced worse, mispricing is higher in the top rows.</p>"
+                   "<div class='scroll'><table><tr><th>Market age</th><th>Samples</th><th>Mispricing</th>"
                    f"<th>NO on favorites</th><th>YES on underdogs</th></tr>{rows}</table></div>")
     # category summary including virtual sports and esports
     cats = sorted({r["cat"] for r in records})
