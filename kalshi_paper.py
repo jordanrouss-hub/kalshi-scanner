@@ -60,7 +60,9 @@ CFG = dict(
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
 EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
-               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge", "back_fav", "thin_follow")
+               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge", "back_fav", "thin_follow",
+               "virtual_elo", "game_model", "weather_ens", "book_imb")
+TIMED_EXIT = {"book_imb": 30}   # minutes: judged on where the price is 30 minutes later
 
 # ---------------------------------------------------------------- helpers
 
@@ -408,6 +410,10 @@ def check_exits(db, by_ticker, t):
             continue
         reason = ("take profit" if bid >= CFG["exit_take"] else
                   "stop loss" if bid <= l["price"] - CFG["exit_stop"] else None)
+        if strat in TIMED_EXIT:   # short-term signal: sell after a fixed time instead
+            opened = db.execute("SELECT opened FROM positions WHERE id=?", (pid,)).fetchone()[0]
+            age = (t - parse_ts(opened)).total_seconds() / 60
+            reason = f"{TIMED_EXIT[strat]}-minute exit" if age >= TIMED_EXIT[strat] else None
         if reason:
             value = bid * l["qty"] - fee(CFG["taker_fee"], bid, l["qty"])
             db.execute("UPDATE positions SET exit_ts=?, exit_value=?, exit_reason=? WHERE id=?",
@@ -698,7 +704,9 @@ LABELS = {
     "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix)", "families": "12 Ladder vs ranges",
     "fade_fav_mkts": "13 Fade favorites: markets",
     "calib_edge": "14 Calibration edges", "back_fav": "15 Back favorites near close",
-    "thin_follow": "16 Follow trades in quiet mkts",
+    "thin_follow": "16 Follow trades in quiet mkts", "virtual_elo": "17 eSports player ratings",
+    "game_model": "18 Game markets disagree", "weather_ens": "19 Weather: ensemble forecast",
+    "book_imb": "20 Order book imbalance",
 }
 
 

@@ -7,6 +7,7 @@ Model-based paper strategies:
 import json
 import math
 import re
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -730,13 +731,297 @@ def scan_calib(db, markets, t):
                             f"{st['rate'] * 100:.0f}% vs priced {st['mid'] * 100:.0f}% (n={st['n']})")
 
 
+# ------------------------------------------------------------------ virtual sports player ratings
+
+VIRTUAL_SERIES = ("KXESOCCERGAME", "KXEBASKETBALLGAME", "KXEFOOTBALLGAME", "KXEHOCKEYGAME")
+HANDLE = re.compile(r"\(([^()]+)\)\s*$")
+
+
+def handle(text):
+    m = HANDLE.search((text or "").strip())
+    return m.group(1).strip().lower() if m else None
+
+
+def update_virtual_history(db, t):
+    """Store results of settled virtual-sports games (who played whom, who won), hourly."""
+    db.execute("CREATE TABLE IF NOT EXISTS virt_results(event TEXT PRIMARY KEY, series TEXT, p1 TEXT, p2 TEXT,"
+               " result TEXT, close TEXT)")
+    row = db.execute("SELECT v FROM meta WHERE k='virt_ts'").fetchone()
+    if row and t.timestamp() - float(row[0]) < 3600:
+        return
+    last = db.execute("SELECT MAX(close) FROM virt_results").fetchone()[0]
+    since = int(k.parse_ts(last).timestamp()) - 3600 if last else int(t.timestamp()) - 14 * 86400
+    for series in VIRTUAL_SERIES:
+        events, cursor = {}, ""
+        for _ in range(25):
+            p = {"series_ticker": series, "status": "settled", "min_close_ts": since, "limit": 1000}
+            if cursor:
+                p["cursor"] = cursor
+            d = k.GET("/markets", p)
+            for m in d.get("markets") or []:
+                events.setdefault(m["event_ticker"], []).append(m)
+            cursor = d.get("cursor") or ""
+            if not cursor:
+                break
+            time.sleep(0.1)
+        for ev, ms in events.items():
+            players = [h for h in (handle(m.get("yes_sub_title")) for m in ms) if h]
+            if len(set(players)) != 2:
+                continue
+            p1, p2 = sorted(set(players))
+            result = None
+            for m in ms:
+                if m.get("result") == "yes":
+                    h = handle(m.get("yes_sub_title"))
+                    result = "tie" if (m.get("yes_sub_title") or "").strip().lower() == "tie" else \
+                        ("p1" if h == p1 else "p2" if h == p2 else None)
+            if result:
+                db.execute("INSERT OR IGNORE INTO virt_results VALUES(?,?,?,?,?,?)",
+                           (ev, series, p1, p2, result, ms[0].get("close_time", "")))
+    db.execute("INSERT OR REPLACE INTO meta VALUES('virt_ts', ?)", (str(t.timestamp()),))
+    db.commit()
+
+
+def virtual_ratings(db):
+    """Elo rating per player per game type, plus how often games end in a tie."""
+    ratings, games, ties, total = {}, {}, {}, {}
+    for series, p1, p2, result in db.execute("SELECT series, p1, p2, result FROM virt_results ORDER BY close"):
+        r1, r2 = ratings.get((series, p1), 1500.0), ratings.get((series, p2), 1500.0)
+        e1 = 1 / (1 + 10 ** ((r2 - r1) / 400))
+        s1 = 1.0 if result == "p1" else 0.0 if result == "p2" else 0.5
+        ratings[(series, p1)] = r1 + 24 * (s1 - e1)
+        ratings[(series, p2)] = r2 - 24 * (s1 - e1)
+        for pl in (p1, p2):
+            games[(series, pl)] = games.get((series, pl), 0) + 1
+        ties[series] = ties.get(series, 0) + (result == "tie")
+        total[series] = total.get(series, 0) + 1
+    tie_rate = {s: ties.get(s, 0) / n for s, n in total.items() if n}
+    return ratings, games, tie_rate
+
+
+def scan_virtual(db, markets, t):
+    try:
+        update_virtual_history(db, t)
+    except Exception as e:
+        print("virtual history update failed:", e)
+    ratings, games, tie_rate = virtual_ratings(db)
+    if not ratings:
+        return
+    seen = set()
+    for m in markets:
+        series = m["event"].split("-")[0]
+        if series not in VIRTUAL_SERIES or m["event"] in seen:
+            continue
+        names = re.findall(r"\(([^()]+)\)", m["title"])
+        if len(names) != 2:
+            continue
+        a, b = names[0].strip().lower(), names[1].strip().lower()
+        if games.get((series, a), 0) < 15 or games.get((series, b), 0) < 15:
+            continue
+        ra, rb = ratings[(series, a)], ratings[(series, b)]
+        e = 1 / (1 + 10 ** ((rb - ra) / 400))
+        d = tie_rate.get(series, 0.0)
+        sub = m["yes_sub"].strip().lower()
+        if sub == "tie":
+            fair = d
+        elif handle(m["yes_sub"]) == a:
+            fair = e * (1 - d)
+        elif handle(m["yes_sub"]) == b:
+            fair = (1 - e) * (1 - d)
+        else:
+            continue
+        before = db.execute("SELECT COUNT(*) FROM positions WHERE strategy='virtual_elo'").fetchone()[0]
+        edge_trade(db, "virtual_elo", m, fair, t,
+                   f"ratings {a} {ra:.0f} vs {b} {rb:.0f} ({games[(series, a)]}/{games[(series, b)]} games)", 0.08)
+        if db.execute("SELECT COUNT(*) FROM positions WHERE strategy='virtual_elo'").fetchone()[0] > before:
+            seen.add(m["event"])
+
+# ------------------------------------------------------------------ does a game's family of markets agree?
+
+GAME_SD = {"KXNBA": (12.0, 18.0), "KXNFL": (13.5, 13.5), "KXNCAAMB": (11.0, 15.0), "KXNCAAF": (15.0, 16.0)}
+NUM = re.compile(r"(\d+(?:\.\d+)?)")
+
+
+def solve_mu(p_above, x, sd):
+    """Mean of a normal such that P(value > x) = p_above."""
+    p = min(max(p_above, 0.02), 0.98)
+    lo, hi = x - 6 * sd, x + 6 * sd
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        if 1 - ncdf((x - mid) / sd) < p:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def scan_game_model(db, markets, t):
+    games = {}
+    for m in markets:
+        pre = next((p for p in GAME_SD if m["event"].startswith(p)), None)
+        if not pre or not (m["ybid"] > 0 and 0 < m["yask"] < 1 and m["yask"] - m["ybid"] <= 0.05):
+            continue
+        games.setdefault((pre, k.game_key(m["event"])), []).append(m)
+    for (pre, g), ms in games.items():
+        sd_m, sd_t = GAME_SD[pre]
+        winners = [m for m in ms if ":" not in m["title"]]
+        if not winners:
+            continue
+        teams = [x.strip() for x in re.split(r"\s+(?:vs\.?|at|@)\s+", winners[0]["title"], flags=re.I)]
+        if len(teams) != 2:
+            continue
+        A = teams[0].lower()
+        mid = lambda m: (m["ybid"] + m["yask"]) / 2
+        # margin for team A, from every spread rung: P(team wins by over x)
+        margin_pts, total_pts, priced = [], [], []
+        for m in ms:
+            title, sub = m["title"].lower(), m["yes_sub"].lower()
+            nums = NUM.findall(sub)
+            if title.endswith(": spread") and " wins by " in sub and nums:
+                x = float(nums[-1])
+                if sub.startswith(A):
+                    margin_pts.append(solve_mu(mid(m), x, sd_m))
+                    priced.append((m, "margin", x, 1))
+                else:
+                    margin_pts.append(-solve_mu(mid(m), x, sd_m))
+                    priced.append((m, "margin", x, -1))
+            elif title.endswith(": total points") and sub.startswith("over") and nums:
+                x = float(nums[0])
+                total_pts.append(solve_mu(mid(m), x, sd_t))
+                priced.append((m, "total", x, 1))
+            elif title.endswith(": team total") and " over " in sub and nums:
+                priced.append((m, "team", float(nums[-1]), 1 if sub.startswith(A) else -1))
+        if len(margin_pts) < 2 or len(total_pts) < 2:
+            continue
+        mu_m = sorted(margin_pts)[len(margin_pts) // 2]
+        mu_t = sorted(total_pts)[len(total_pts) // 2]
+        sd_team = math.sqrt(sd_m ** 2 + sd_t ** 2) / 2
+        def placed():
+            return db.execute("SELECT COUNT(*) FROM positions WHERE strategy='game_model' AND legs LIKE ?",
+                              ('%-' + g + '-%',)).fetchone()[0]
+        if placed():
+            continue   # one bet per game: its markets all move together
+        for m, kind, x, sign in priced:
+            if placed():
+                break
+            if kind == "margin":
+                fair = 1 - ncdf((x - sign * mu_m) / sd_m)
+            elif kind == "total":
+                fair = 1 - ncdf((x - mu_t) / sd_t)
+            else:
+                team_mu = (mu_t + sign * mu_m) / 2
+                fair = 1 - ncdf((x - team_mu) / sd_team)
+            if abs(fair - mid(m)) > 0.30:
+                continue   # a gap this big almost always means the market was misread
+            edge_trade(db, "game_model", m, fair, t,
+                       f"game model: margin {mu_m:+.1f}, total {mu_t:.1f} ({kind} {x})", 0.07)
+        for w in winners:   # the winner market priced from the spread ladder
+            if placed():
+                break
+            fair = 1 - ncdf((0 - mu_m) / sd_m) if w["yes_sub"].lower().startswith(A) else ncdf((0 - mu_m) / sd_m)
+            if abs(fair - mid(w)) > 0.30:
+                continue
+            edge_trade(db, "game_model", w, fair, t, f"game model: margin {mu_m:+.1f} (winner)", 0.07)
+
+# ------------------------------------------------------------------ weather from ensemble forecasts
+
+ENS_MODELS = ("ecmwf_ifs025", "gfs025", "gfs_seamless", "icon_seamless", "dwd_icon_seamless_eps", "gem_global")
+_ens = {}
+
+
+def ensemble_highs(lat, lon):
+    """{date: [member daily highs F]} from free ensemble forecasts (several weather models' runs)."""
+    key = (lat, lon)
+    if key in _ens:
+        return _ens[key]
+    out = {}
+    for model in ENS_MODELS:
+        try:
+            d = FETCH(f"https://ensemble-api.open-meteo.com/v1/ensemble?latitude={lat:.4f}&longitude={lon:.4f}"
+                      f"&daily=temperature_2m_max&models={model}&temperature_unit=fahrenheit&timezone=auto&forecast_days=3")
+        except Exception:
+            continue
+        daily = d.get("daily") or {}
+        days = daily.get("time") or []
+        for name, vals in daily.items():
+            if not name.startswith("temperature_2m_max") or "mean" in name or "spread" in name:
+                continue
+            for day, v in zip(days, vals or []):
+                if v is not None:
+                    out.setdefault(day, []).append(float(v))
+    _ens[key] = out
+    return out
+
+
+def scan_weather_ens(db, markets, t):
+    for m in markets:
+        title = m["title"].lower()
+        if "highest temperature" not in title:
+            continue
+        city = next((c for c in sorted(CITIES, key=len, reverse=True) if c in title), None)
+        dm = re.search(r"-(\d{2})([A-Z]{3})(\d{2})", m["event"])
+        if not city or not dm or dm.group(2) not in MONTHS:
+            continue
+        day = f"20{dm.group(1)}-{MONTHS[dm.group(2)]:02d}-{int(dm.group(3)):02d}"
+        lat, lon = CITIES[city]
+        local_now = t + timedelta(hours=lon / 15)
+        lead = (datetime.fromisoformat(day).date() - local_now.date()).days
+        if lead < 0 or lead > 2 or (lead == 0 and local_now.hour >= 11):
+            continue
+        members = ensemble_highs(lat, lon).get(day) or []
+        if len(members) < 20:
+            continue
+        # each member blurred by 1.5F: models run a little over-confident and stations differ from grid points
+        probs = [bracket_prob(m, v, 1.5) for v in members]
+        if any(p is None for p in probs):
+            continue
+        fair = sum(probs) / len(probs)
+        edge_trade(db, "weather_ens", m, fair, t,
+                   f"{len(members)} ensemble runs, median high {sorted(members)[len(members) // 2]:.0f}F", 0.10)
+
+# ------------------------------------------------------------------ order book imbalance
+
+def scan_book(db, markets, t):
+    """Busy, tight markets: if resting buyers on one side far outweigh the other near the price,
+    bet the price drifts that way. Judged on a 30-minute exit, not settlement."""
+    cands = [m for m in markets if m["vol24"] >= 1000 and m["ybid"] > 0 and 0 < m["yask"] < 1
+             and m["yask"] - m["ybid"] <= 0.03 and 0.10 <= (m["ybid"] + m["yask"]) / 2 <= 0.90]
+    cands.sort(key=lambda m: -m["vol24"])
+    for m in cands[:120]:
+        try:
+            ob = (k.GET(f"/markets/{m['ticker']}/orderbook", {"depth": 10}).get("orderbook_fp") or {})
+        except Exception as e:
+            print("orderbook unavailable:", e)
+            return   # likely needs a login: skip the strategy this scan
+        yes = [(k.num(p), k.num(q)) for p, q in ob.get("yes_dollars") or []]
+        no = [(k.num(p), k.num(q)) for p, q in ob.get("no_dollars") or []]
+        if not yes or not no:
+            continue
+        ybest, nbest = max(p for p, _ in yes), max(p for p, _ in no)
+        ydepth = sum(q for p, q in yes if p >= ybest - 0.03)
+        ndepth = sum(q for p, q in no if p >= nbest - 0.03)
+        if ydepth + ndepth < 200:
+            continue
+        imb = (ydepth - ndepth) / (ydepth + ndepth)
+        if abs(imb) < 0.6:
+            continue
+        side = "yes" if imb > 0 else "no"
+        price, size = (m["yask"], m["yask_sz"]) if side == "yes" else (m["nask"], m["ybid_sz"])
+        qty = int(min(10 / price, size))
+        if qty >= 1:
+            k.open_position(db, "book_imb", m["ticker"], [k.leg(m, side, price, qty)], t,
+                            f"book {ydepth:.0f} YES vs {ndepth:.0f} NO resting near the price ({imb:+.2f})")
+        time.sleep(0.05)
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
     global _books
     _books = None
     _obs.clear()
-    for fn in (scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav):
+    _ens.clear()
+    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav):
         try:
             fn(db, markets, t)
         except Exception as e:
