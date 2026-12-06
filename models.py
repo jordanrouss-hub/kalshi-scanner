@@ -1199,7 +1199,7 @@ def scan_mm(db, markets, t):
 
 # ------------------------------------------------------------------ liquidity rewards (Kalshi pays resting orders)
 
-LIP = dict(qty=100, max_markets=60, unit=100.0)   # unit: divisor to turn period_reward into dollars (calibrate)
+LIP = dict(qty=100, max_markets=60, unit=10000.0)   # period_reward is in centi-cents (Kalshi API docs), total for start..end
 _programs = {"ts": 0, "list": []}
 _trade_cache = {"key": None, "trs": {}}
 
@@ -1238,6 +1238,14 @@ def liquidity_programs(db, t):
         if st and en and st.timestamp() <= now < en.timestamp() and "volume" not in kind:
             live.append(pr)
     db.execute("INSERT OR REPLACE INTO meta VALUES('lip_sample', ?)", (json.dumps(out[:5]),))
+    tot, days = 0.0, []
+    for pr in live:
+        st, en = k.parse_ts(pr.get("start_date")), k.parse_ts(pr.get("end_date"))
+        d = max((en - st).total_seconds(), 1) / 86400
+        tot += k.num(pr.get("period_reward")) / LIP["unit"] / d
+        days.append(d)
+    db.execute("INSERT OR REPLACE INTO meta VALUES('lip_totals', ?)", (json.dumps(dict(
+        programs=len(live), dollars_per_day=round(tot, 2), median_days=sorted(days)[len(days)//2] if days else None)),))
     _programs.update(ts=time.time(), list=live)
     return live
 
@@ -1246,10 +1254,8 @@ def side_score(levels, mine_price, mine_qty, target, disc):
     """One side, per Kalshi's published rules: walk down from the best bid until Target Size is reached.
     Reference Price = first level where cumulative size reaches target/5. At or better than it scores 1.0x,
     below it Discount^(ticks below reference). Our order joins the back of the line at its price.
-    Returns our share of this side (0-1), or None if the side never reaches the target."""
+    A thin book just scores whatever rests. Returns our share of this side (0-1)."""
     book = sorted([(p, q, False) for p, q in levels] + [(mine_price, mine_qty, True)], key=lambda x: (-x[0], x[2]))
-    if sum(q for _, q, _ in book) < target:
-        return None
     cum, ref = 0.0, book[0][0]
     for p, q, _ in book:
         cum += q
@@ -1273,6 +1279,9 @@ def scan_lip(db, markets, t):
     db.execute("CREATE TABLE IF NOT EXISTS lip_quotes(id INTEGER PRIMARY KEY, ticker TEXT, side TEXT, price REAL,"
                " qty INTEGER, placed REAL, status TEXT, name TEXT, close TEXT, category TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS lip_rewards(ts TEXT, ticker TEXT, share REAL, per_hour REAL, earned REAL)")
+    if not db.execute("SELECT 1 FROM meta WHERE k='lip_unit_fix'").fetchone():   # early runs assumed cents, API is centi-cents
+        db.execute("UPDATE lip_rewards SET per_hour=per_hour/100, earned=earned/100")
+        db.execute("INSERT OR REPLACE INTO meta VALUES('lip_unit_fix', '1')")
     try:
         progs = liquidity_programs(db, t)
     except Exception as e:
@@ -1329,7 +1338,7 @@ def scan_lip(db, markets, t):
         st, en = k.parse_ts(pr["start_date"]), k.parse_ts(pr["end_date"])
         per_sec = k.num(pr.get("period_reward")) / LIP["unit"] / max((en - st).total_seconds(), 1)
         # YES and NO scored separately, snapshot worth 2.0 total, so our cut is the average side share
-        share = (sy + sn) / 2 if sy is not None and sn is not None else 0.0
+        share = (sy + sn) / 2
         per_hour = per_sec * 3600 * share
         db.execute("INSERT INTO lip_rewards VALUES(?,?,?,?,?)",
                    (t.isoformat(), m["ticker"], share, per_hour, per_hour * mins / 60))
