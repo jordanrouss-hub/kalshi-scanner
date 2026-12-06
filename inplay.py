@@ -25,6 +25,7 @@ SPORTS = [("basketball", "nba", "KXNBAGAME"), ("football", "nfl", "KXNFLGAME"),
           ("basketball", "mens-college-basketball", "KXNCAAMBGAME"),
           ("football", "college-football", "KXNCAAFGAME"), ("hockey", "nhl", "KXNHLGAME")]
 SWING = 0.05
+DIAG = {}
 
 
 def ts(s):
@@ -72,29 +73,43 @@ def swings(sport, league, event_id):
     return out
 
 
+_settled_cache = {}
+
+
+def team_names(team):
+    return {models.norm_team(team.get(x)) for x in ("displayName", "shortDisplayName", "location", "name",
+                                                     "abbreviation")} - {""}
+
+
+def name_hit(sub, names):
+    sub = models.norm_team(sub)
+    return bool(sub) and any(sub == n or n.startswith(sub + " ") or sub.startswith(n + " ") for n in names)
+
+
 def kalshi_winner_market(series, teams, day):
-    """The Kalshi winner market for the home team in this game."""
-    home = teams.get("home", {})
-    names = {models.norm_team(home.get(x)) for x in ("displayName", "shortDisplayName", "location", "name")} - {""}
-    since = int((datetime(day.year, day.month, day.day, tzinfo=timezone.utc) - timedelta(days=1)).timestamp())
-    cursor = ""
-    for _ in range(5):
-        p = {"series_ticker": series, "status": "settled", "min_close_ts": since, "limit": 1000}
-        if cursor:
-            p["cursor"] = cursor
-        d = k.GET("/markets", p)
-        for m in d.get("markets") or []:
-            sub = models.norm_team(m.get("yes_sub_title"))
-            if sub in names:
-                away = teams.get("away", {})
-                anames = {models.norm_team(away.get(x)) for x in ("displayName", "shortDisplayName", "location",
-                                                                  "name")} - {""}
-                title = models.norm_team(m.get("title") or "")
-                if any(a and a in title for a in anames):
-                    return m
-        cursor = d.get("cursor") or ""
-        if not cursor:
-            break
+    """The Kalshi winner market for the home team: group settled markets by game, need both teams present."""
+    key = (series, day)
+    if key not in _settled_cache:
+        since = int((datetime(day.year, day.month, day.day, tzinfo=timezone.utc) - timedelta(days=1)).timestamp())
+        events, cursor = {}, ""
+        for _ in range(10):
+            p = {"series_ticker": series, "status": "settled", "min_close_ts": since, "limit": 1000}
+            if cursor:
+                p["cursor"] = cursor
+            d = k.GET("/markets", p)
+            for m in d.get("markets") or []:
+                events.setdefault(m["event_ticker"], []).append(m)
+            cursor = d.get("cursor") or ""
+            if not cursor:
+                break
+        _settled_cache[key] = events
+        DIAG["kalshi_events"] = DIAG.get("kalshi_events", 0) + len(events)
+    home, away = team_names(teams.get("home", {})), team_names(teams.get("away", {}))
+    for ev, ms in _settled_cache[key].items():
+        h = [m for m in ms if name_hit(m.get("yes_sub_title"), home)]
+        a = [m for m in ms if name_hit(m.get("yes_sub_title"), away)]
+        if h and a:
+            return h[0]
     return None
 
 
@@ -157,6 +172,7 @@ def run(days, existing):
             except Exception as e:
                 print("ESPN scoreboard failed", league, day, e)
                 continue
+            DIAG[f"espn_games_{league}"] = DIAG.get(f"espn_games_{league}", 0) + len(evs)
             for event_id, teams in evs[:40]:
                 key = f"{league}:{event_id}"
                 if key in done:
@@ -164,14 +180,18 @@ def run(days, existing):
                 try:
                     sw = swings(sport, league, event_id)
                     if not sw:
+                        DIAG["no_swings"] = DIAG.get("no_swings", 0) + 1
                         continue
                     m = kalshi_winner_market(series, teams, day)
                     if not m:
+                        DIAG["no_kalshi_match"] = DIAG.get("no_kalshi_match", 0) + 1
                         continue
                     start, end = min(t for t, _ in sw) - 1800, max(t for t, _ in sw) + 1800
                     trs = trades(m["ticker"], start, end)
                 except Exception as e:
                     print("skip", key, e)
+                    DIAG["errors"] = DIAG.get("errors", 0) + 1
+                    DIAG["last_error"] = f"{type(e).__name__}: {e}"[:200]
                     continue
                 fp = fingerprints(trs)
                 games.append(dict(game=key, league=league, ticker=m["ticker"], swings=len(sw), **fp))
@@ -181,7 +201,7 @@ def run(days, existing):
                 done.add(key)
                 print(key, m["ticker"], len(sw), "swings", fp.get("trades"), "trades")
                 time.sleep(0.2)
-    return {"games": games, "reacts": reacts}
+    return {"games": games, "reacts": reacts, "diag": DIAG}
 
 
 def render(data):
