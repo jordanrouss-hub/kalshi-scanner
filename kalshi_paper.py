@@ -60,7 +60,7 @@ CFG = dict(
     exit_stop=0.20,        # ...or once it has dropped 20 cents below what we paid
 )
 EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
-               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge", "back_fav")
+               "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge", "back_fav", "thin_follow")
 
 # ---------------------------------------------------------------- helpers
 
@@ -546,6 +546,17 @@ def fill_bids(db, by_ticker, t):
         else:
             hit = (1 - m["last"]) <= price < (1 - last0)
         if traded and hit:
+            # thin_follow: someone just traded through our level in a quiet market; take THEIR side at
+            # today's actual price (fresh after the trade), not our bid
+            other = "no" if side == "yes" else "yes"
+            ask, size = (m["nask"], m["ybid_sz"]) if other == "no" else (m["yask"], m["yask_sz"])
+            if 0 < ask <= min(0.97, (1 - price) + 0.03) and size >= 1:
+                fq = int(min(10 / ask, size))
+                if fq >= 1:
+                    open_position(db, "thin_follow", tk, [dict(ticker=tk, side=other, price=ask, qty=fq,
+                                  close=close, name=name, category=cat or "Other")], t,
+                                  f"quiet market traded {'down' if side == 'yes' else 'up'} through {price:.2f}; "
+                                  f"followed at {ask:.2f}")
             open_position(db, "thin", key,
                           [dict(ticker=tk, side=side, price=price, qty=qty, close=close, name=name,
                                 category=cat or "Other")],
@@ -687,6 +698,7 @@ LABELS = {
     "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix)", "families": "12 Ladder vs ranges",
     "fade_fav_mkts": "13 Fade favorites: markets",
     "calib_edge": "14 Calibration edges", "back_fav": "15 Back favorites near close",
+    "thin_follow": "16 Follow trades in quiet mkts",
 }
 
 
