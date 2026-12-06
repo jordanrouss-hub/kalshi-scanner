@@ -51,6 +51,8 @@ jobs:
               git show origin/inplay:inplay.html > /tmp/out/inplay.html 2>/dev/null || true
             git fetch -q --depth=1 origin markouts 2>/dev/null &&
               git show origin/markouts:markouts.html > /tmp/out/markouts.html 2>/dev/null || true
+            git fetch -q --depth=1 origin fastbot 2>/dev/null &&
+              git show origin/fastbot:fastbot.html > /tmp/out/fastbot.html 2>/dev/null || true
             (cd /tmp/out && git init -q -b data && git add . &&
              git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
                commit -qm "scan $(date -u +%Y-%m-%dT%H:%MZ)" &&

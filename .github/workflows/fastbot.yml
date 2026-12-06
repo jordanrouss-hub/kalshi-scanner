@@ -1,0 +1,53 @@
+name: Fast crypto paper bot
+
+on:
+  schedule:
+    - cron: "7 * * * *"    # hourly backup start; each job runs ~5.5 hours
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [fastbot.py, .github/workflows/fastbot.yml]
+
+concurrency:
+  group: kalshi-fastbot
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: write
+
+jobs:
+  fastbot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the websocket library
+        run: pip install --quiet websockets
+
+      - name: Load saved results
+        run: |
+          if git fetch --depth=1 origin fastbot 2>/dev/null; then
+            git show origin/fastbot:fastbot.db > fastbot.db 2>/dev/null || rm -f fastbot.db
+          fi
+
+      - name: Run the bot (saves every 10 minutes)
+        run: |
+          save() {
+            [ -f fastbot.db ] || return 0
+            rm -rf /tmp/out && mkdir -p /tmp/out && cp fastbot.db /tmp/out/
+            [ -f fastbot.html ] && cp fastbot.html /tmp/out/
+            (cd /tmp/out && git init -q -b fastbot && git add . &&
+             git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+               commit -qm "fastbot $(date -u +%Y-%m-%dT%H:%MZ)" &&
+             git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" fastbot) \
+              || echo "save failed, will retry"
+          }
+          python3 -u fastbot.py --minutes 330 &
+          BOT=$!
+          while kill -0 $BOT 2>/dev/null; do
+            sleep 600
+            save
+          done
+          wait $BOT || echo "bot exited with an error"
+          save
