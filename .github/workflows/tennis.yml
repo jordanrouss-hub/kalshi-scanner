@@ -1,0 +1,40 @@
+name: Kalshi tennis study
+
+on:
+  push:
+    branches: [main]
+    paths: [tennis.py, .github/workflows/tennis.yml]
+  schedule:
+    - cron: "53 14 * * *"   # daily, adds newly settled matches
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-tennis
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  tennis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin tennis 2>/dev/null; then
+            git show origin/tennis:tennis.json > tennis.json 2>/dev/null || rm -f tennis.json
+          fi
+
+      - name: Tennis Elo vs Kalshi
+        run: python3 tennis.py
+
+      - name: Save to the tennis branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp tennis.json tennis.html /tmp/out/
+          cd /tmp/out && git init -q -b tennis && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "tennis $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" tennis
