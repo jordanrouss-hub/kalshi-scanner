@@ -28,10 +28,10 @@ WINDOW_S = 600        # start watching 10 minutes before each deadline
 POLL_S = 2.0          # Kalshi price check interval inside the window
 MIN_EDGE = 0.03       # after fees
 QTY = 10
-TAIL = 1.25           # widen the model's uncertainty: crypto has fat tails
+TAIL = 1.10           # widen the model's uncertainty a little: crypto has fat tails
 DB = "fastbot.db"
 
-prices = {c: deque(maxlen=3600) for c in COINS}   # (unix_seconds, price), one per second, last hour
+prices = {c: deque(maxlen=7200) for c in COINS}   # (unix_seconds, price), one per second, last 2 hours
 
 
 def ncdf(x):
@@ -43,12 +43,15 @@ def fee(p, qty):
 
 
 def vol_per_sec(samples):
-    """Std of 1-second log returns over the samples (last ~30 min)."""
-    xs = [p for _, p in samples][-1800:]
-    rets = [math.log(b / a) for a, b in zip(xs, xs[1:]) if a > 0 and b > 0]
-    if len(rets) < 120:
+    """Volatility per sqrt(second), measured from 1-MINUTE price changes over the last 2 hours.
+    Second-by-second trade prices bounce between buyers and sellers, which makes prices look jumpier
+    than they are (the first version overestimated volatility and kept betting against confident markets)."""
+    xs = [p for _, p in samples]
+    mins = xs[::60]
+    rets = [math.log(b / a) for a, b in zip(mins, mins[1:]) if a > 0 and b > 0]
+    if len(rets) < 20:
         return None
-    return statistics.pstdev(rets) or None
+    return (statistics.pstdev(rets) / math.sqrt(60)) or None
 
 
 def settle_average_dist(spot, sigma_ret, tau, locked_avg=None, locked_s=0.0):
