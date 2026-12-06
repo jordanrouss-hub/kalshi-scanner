@@ -1243,22 +1243,30 @@ def liquidity_programs(db, t):
 
 
 def side_score(levels, mine_price, mine_qty, target, disc):
-    """Kalshi-style score for one side: walk from the best price down, counting resting size until the
-    target is reached; each order scores size x discount^(ticks from best). Our order joins the back of
-    the line at its price. Returns (our score, everyone's score)."""
+    """One side, per Kalshi's published rules: walk down from the best bid until Target Size is reached.
+    Reference Price = first level where cumulative size reaches target/5. At or better than it scores 1.0x,
+    below it Discount^(ticks below reference). Our order joins the back of the line at its price.
+    Returns our share of this side (0-1), or None if the side never reaches the target."""
     book = sorted([(p, q, False) for p, q in levels] + [(mine_price, mine_qty, True)], key=lambda x: (-x[0], x[2]))
-    best = book[0][0]
+    if sum(q for _, q, _ in book) < target:
+        return None
+    cum, ref = 0.0, book[0][0]
+    for p, q, _ in book:
+        cum += q
+        if cum >= target / 5:
+            ref = p
+            break
     remaining, total, ours = target, 0.0, 0.0
     for p, q, mine in book:
         if remaining <= 0:
             break
         take = min(q, remaining)
-        w = take * disc ** round((best - p) * 100)
+        w = take * (1.0 if p >= ref - 1e-9 else disc ** round((ref - p) * 100))
         total += w
         if mine:
             ours += w
         remaining -= take
-    return ours, total
+    return ours / total if total > 0 else 0.0
 
 
 def scan_lip(db, markets, t):
@@ -1316,12 +1324,12 @@ def scan_lip(db, markets, t):
         target = k.num(pr.get("target_size")) or 100
         disc = (k.num(pr.get("discount_factor_bps")) or 5000) / 10000
         ybest, nbest = max(p for p, _ in yes), max(p for p, _ in no)
-        oy, ty = side_score(yes, ybest, LIP["qty"], target, disc)
-        on, tn = side_score(no, nbest, LIP["qty"], target, disc)
-        two_sided = sum(q for _, q in yes) + LIP["qty"] >= target and sum(q for _, q in no) + LIP["qty"] >= target
+        sy = side_score(yes, ybest, LIP["qty"], target, disc)
+        sn = side_score(no, nbest, LIP["qty"], target, disc)
         st, en = k.parse_ts(pr["start_date"]), k.parse_ts(pr["end_date"])
         per_sec = k.num(pr.get("period_reward")) / LIP["unit"] / max((en - st).total_seconds(), 1)
-        share = (oy + on) / (ty + tn) if two_sided and ty + tn > 0 else 0.0
+        # YES and NO scored separately, snapshot worth 2.0 total, so our cut is the average side share
+        share = (sy + sn) / 2 if sy is not None and sn is not None else 0.0
         per_hour = per_sec * 3600 * share
         db.execute("INSERT INTO lip_rewards VALUES(?,?,?,?,?)",
                    (t.isoformat(), m["ticker"], share, per_hour, per_hour * mins / 60))
