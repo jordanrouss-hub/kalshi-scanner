@@ -1,0 +1,40 @@
+name: Kalshi in-play study
+
+on:
+  push:
+    branches: [main]
+    paths: [inplay.py, .github/workflows/inplay.yml]
+  schedule:
+    - cron: "23 12 * * *"   # daily, adds the newest settled markets
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-inplay
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  inplay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin inplay 2>/dev/null; then
+            git show origin/inplay:inplay.json > inplay.json 2>/dev/null || rm -f inplay.json
+          fi
+
+      - name: Measure in-game reaction speed
+        run: python3 inplay.py --days 3
+
+      - name: Save to the inplay branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp inplay.json inplay.html /tmp/out/
+          cd /tmp/out && git init -q -b inplay && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "inplay $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" inplay
