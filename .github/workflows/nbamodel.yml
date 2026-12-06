@@ -3,7 +3,7 @@ name: Kalshi in-play study
 on:
   push:
     branches: [main]
-    paths: [nbamodel.py, .github/workflows/inplay.yml]
+    paths: [nbamodel.py, .github/workflows/nbamodel.yml]
   schedule:
     - cron: "41 13 * * *"   # daily, adds last night's games
   workflow_dispatch:
@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 jobs:
-  inplay:
+  nbamodel:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
