@@ -555,8 +555,8 @@ def fill_bids(db, by_ticker, t):
                 if fq >= 1:
                     open_position(db, "thin_follow", tk, [dict(ticker=tk, side=other, price=ask, qty=fq,
                                   close=close, name=name, category=cat or "Other")], t,
-                                  f"quiet market traded {'down' if side == 'yes' else 'up'} through {price:.2f}; "
-                                  f"followed at {ask:.2f}")
+                                  f"quiet market: YES traded {'down to' if side == 'yes' else 'up to'} "
+                                  f"{price if side == 'yes' else 1 - price:.2f}; followed {other.upper()} at {ask:.2f}")
             open_position(db, "thin", key,
                           [dict(ticker=tk, side=side, price=price, qty=qty, close=close, name=name,
                                 category=cat or "Other")],
