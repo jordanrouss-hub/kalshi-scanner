@@ -26,12 +26,41 @@ def fetch_json(url):
 FETCH = fetch_json  # swapped out in tests
 
 
+def _has_edge(m, fair, min_edge):
+    e_yes = fair - m["yask"] - 0.07 * m["yask"] * (1 - m["yask"]) if k.can_buy_yes(m) else -1
+    e_no = (1 - fair) - m["nask"] - 0.07 * m["nask"] * (1 - m["nask"]) if k.can_buy_no(m) else -1
+    return max(e_yes, e_no) >= min_edge
+
+
 def ncdf(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-def edge_trade(db, strat, m, fair, t, note, min_edge):
+def fresh_quote(m):
+    """Re-read this market's price right now. The scan's snapshot can be minutes old by the time a model
+    runs, and comparing a fresh outside price (crypto, sportsbook) to a stale Kalshi price fakes an edge."""
+    try:
+        fm = k.GET(f"/markets/{m['ticker']}").get("market") or {}
+    except Exception:
+        return None
+    if not fm:
+        return None
+    f = k.norm(fm, {"event_ticker": m["event"], "title": m["title"]})
+    out = dict(m)
+    for x in ("ybid", "yask", "nbid", "nask", "ybid_sz", "yask_sz", "last", "status"):
+        out[x] = f[x]
+    return out if out["status"] in ("active", "") else None
+
+
+def edge_trade(db, strat, m, fair, t, note, min_edge, fresh=True):
     """Buy whichever side the model says is underpriced by at least min_edge (after fees)."""
+    if fresh:
+        # quick check on the snapshot first, then confirm against a fresh price before trading
+        if not _has_edge(m, fair, min_edge):
+            return
+        m = fresh_quote(m)
+        if m is None:
+            return
     if can_yes := k.can_buy_yes(m):
         e_yes = fair - m["yask"] - 0.07 * m["yask"] * (1 - m["yask"])
     if can_no := k.can_buy_no(m):
@@ -521,6 +550,8 @@ def scan_weather_now(db, markets, t):
 # ------------------------------------------------------------------ follow the big money
 
 def scan_whales(db, markets, t):
+    if "whale" in k.DISABLED:
+        return
     by_ticker = {m["ticker"]: m for m in markets}
     row = db.execute("SELECT v FROM meta WHERE k='trades_ts'").fetchone()
     since = int(float(row[0])) if row else int(t.timestamp()) - 600
@@ -671,12 +702,18 @@ def scan_late_fav(db, markets, t):
         mins = k.days_until(ref, t) * 1440 if ref else -1
         if not 0 < mins <= 20:
             continue
-        if m["ybid"] >= 0.90 and 0 < m["yask"] <= 0.97 and m["yask_sz"] >= 1:
-            side, price, size = "yes", m["yask"], m["yask_sz"]
-        elif 0 < m["yask"] <= 0.10 and m["ybid"] > 0 and m["nask"] <= 0.97 and m["ybid_sz"] >= 1:
-            side, price, size = "no", m["nask"], m["ybid_sz"]
-        else:
+        def pick(m):
+            if m["ybid"] >= 0.90 and 0 < m["yask"] <= 0.97 and m["yask_sz"] >= 1:
+                return "yes", m["yask"], m["yask_sz"]
+            if 0 < m["yask"] <= 0.10 and m["ybid"] > 0 and m["nask"] <= 0.97 and m["ybid_sz"] >= 1:
+                return "no", m["nask"], m["ybid_sz"]
+            return None
+        if not pick(m):
             continue
+        m = fresh_quote(m)
+        if m is None or not pick(m):
+            continue
+        side, price, size = pick(m)
         qty = int(min(10 / price, size))
         if qty >= 1:
             k.open_position(db, "late_fav", m["ticker"], [k.leg(m, side, price, qty)], t,
@@ -984,7 +1021,7 @@ def ensemble_highs(lat, lon):
                       f"&daily=temperature_2m_max&models={model}&temperature_unit=fahrenheit&timezone=auto&forecast_days=3")
         except Exception:
             continue
-        daily = d.get("daily") or {}
+        daily = (d or {}).get("daily") or {}
         days = daily.get("time") or []
         for name, vals in daily.items():
             if not name.startswith("temperature_2m_max") or "mean" in name or "spread" in name:
@@ -1057,6 +1094,109 @@ def scan_book(db, markets, t):
         time.sleep(0.05)
 
 
+# ------------------------------------------------------------------ paper market maker
+
+MM = dict(max_markets=80, min_vol24=2000, min_spread=0.02, max_spread=0.06, qty=10, max_net=30,
+          big_trade=1000, cooloff_min=30, through_qty=100)
+
+
+def recent_trades(since_ts, pages=25):
+    """All Kalshi trades since a time: {ticker: [(ts, yes_price, count, taker_side)]}."""
+    out, cursor = {}, ""
+    for _ in range(pages):
+        p = {"min_ts": int(since_ts), "limit": 1000}
+        if cursor:
+            p["cursor"] = cursor
+        d = k.GET("/markets/trades", p)
+        for tr in d.get("trades") or []:
+            side = tr.get("taker_outcome_side") or tr.get("taker_side")
+            when = k.parse_ts(tr.get("created_time") or "")
+            yp = k.num(tr.get("yes_price_dollars"))
+            if side in ("yes", "no") and when and 0 < yp < 1:
+                out.setdefault(tr["ticker"], []).append((when.timestamp(), yp, k.num(tr.get("count_fp")), side))
+        cursor = d.get("cursor") or ""
+        if not cursor:
+            break
+        time.sleep(0.05)
+    return out
+
+
+def scan_mm(db, markets, t):
+    """Pretend to be a market maker on busy sports markets before the game starts.
+    Each scan: join the best bid and best ask with 10 contracts each. A quote only counts as filled if real
+    trades show someone selling into our bid (or buying our ask) after we posted: either the price traded
+    through our level, or 100+ contracts traded at it (we joined the back of the line).
+    Markets get skipped for 30 minutes after any $1,000+ trade (informed money), and inventory is capped."""
+    if "mm" in k.DISABLED:
+        return
+    db.execute("CREATE TABLE IF NOT EXISTS mm_quotes(id INTEGER PRIMARY KEY, ticker TEXT, side TEXT, price REAL,"
+               " qty INTEGER, placed REAL, status TEXT, name TEXT, close TEXT, category TEXT)")
+    open_q = db.execute("SELECT id, ticker, side, price, qty, placed, name, close, category FROM mm_quotes"
+                        " WHERE status='resting'").fetchall()
+    since = min([q[5] for q in open_q] + [t.timestamp() - 600])
+    try:
+        trs = recent_trades(since)
+    except Exception as e:
+        print("market maker: trade feed failed:", e)
+        return
+    fills = 0
+    # 1) settle last round's quotes against what actually traded
+    for qid, tk, side, price, qty, placed, name, close, cat in open_q:
+        after = [x for x in trs.get(tk, []) if x[0] >= placed]
+        if side == "bid":   # we bid for YES at price: needs YES sellers (taker bought NO) at or below it
+            hits = [x for x in after if x[3] == "no" and x[1] <= price + 1e-9]
+            through = any(x[1] < price - 1e-9 for x in hits)
+        else:               # we offered YES at price: needs YES buyers at or above it
+            hits = [x for x in after if x[3] == "yes" and x[1] >= price - 1e-9]
+            through = any(x[1] > price + 1e-9 for x in hits)
+        filled = through or sum(x[2] for x in hits) >= MM["through_qty"]
+        if filled:
+            leg = (dict(ticker=tk, side="yes", price=price, qty=qty, close=close, name=name, category=cat)
+                   if side == "bid" else
+                   dict(ticker=tk, side="no", price=round(1 - price, 4), qty=qty, close=close, name=name, category=cat))
+            k.open_position(db, "mm", f"{tk}:q{qid}", [leg], t, f"maker {'bid' if side == 'bid' else 'ask'} filled at "
+                            f"{price * 100:.0f}c (YES)", rate=k.CFG["maker_fee"])
+            fills += 1
+        db.execute("UPDATE mm_quotes SET status=? WHERE id=?", ("filled" if filled else "expired", qid))
+    # 2) post new quotes on busy sports markets, well before the game
+    now = t.timestamp()
+    big_recent = {tk for tk, xs in trs.items()
+                  if any(x[2] * (x[1] if x[3] == "yes" else 1 - x[1]) >= MM["big_trade"]
+                         and x[0] >= now - MM["cooloff_min"] * 60 for x in xs)}
+    cands = []
+    for m in markets:
+        if not m["category"].startswith("Sports") or m["vol24"] < MM["min_vol24"]:
+            continue
+        spread = m["yask"] - m["ybid"]
+        if not (m["ybid"] > 0 and 0 < m["yask"] < 1 and MM["min_spread"] - 1e-9 <= spread <= MM["max_spread"]):
+            continue
+        ref = m["expires"] or m["close"]
+        if not ref or k.days_until(ref, t) * 24 < 3:
+            continue   # in-game or close to it: that's where the fast bots are
+        if not 0.10 <= (m["ybid"] + m["yask"]) / 2 <= 0.90 or m["ticker"] in big_recent:
+            continue
+        cands.append(m)
+    cands.sort(key=lambda m: -m["vol24"])
+    posted = 0
+    for m in cands[:MM["max_markets"]]:
+        net = 0
+        for (legs,) in db.execute("SELECT legs FROM positions WHERE strategy='mm' AND status='open' AND key LIKE ?",
+                                  (m["ticker"] + ":%",)):
+            l = json.loads(legs)[0]
+            net += l["qty"] if l["side"] == "yes" else -l["qty"]
+        for side, price in (("bid", m["ybid"]), ("ask", m["yask"])):
+            if (side == "bid" and net >= MM["max_net"]) or (side == "ask" and net <= -MM["max_net"]):
+                continue   # inventory cap: don't keep loading up on one side
+            db.execute("INSERT INTO mm_quotes(ticker, side, price, qty, placed, status, name, close, category)"
+                       " VALUES(?,?,?,?,?,'resting',?,?,?)",
+                       (m["ticker"], side, price, MM["qty"], now, m["name"], m["close"], m["category"]))
+            posted += 1
+    db.execute("DELETE FROM mm_quotes WHERE status<>'resting' AND placed < ?", (now - 3 * 86400,))
+    db.execute("INSERT OR REPLACE INTO meta VALUES('mm_diag', ?)",
+               (json.dumps({"ts": t.isoformat(), "fills": fills, "posted": posted, "candidates": len(cands),
+                            "paused_big_trades": len(big_recent)}),))
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
@@ -1064,7 +1204,7 @@ def run_all(db, markets, t, alerts):
     _books = None
     _obs.clear()
     _ens.clear()
-    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav):
+    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav, scan_mm):
         try:
             fn(db, markets, t)
         except Exception as e:

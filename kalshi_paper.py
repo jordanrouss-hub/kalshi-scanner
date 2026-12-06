@@ -224,6 +224,10 @@ def open_db(path=DB_PATH):
                (cutoff,))   # wrong-sport / men's-vs-women's matches
     db.execute("UPDATE positions SET strategy='whale_prefix' WHERE strategy='whale' AND opened < ?",
                (cutoff,))   # could buy at a price from before the big trade
+    # model strategies before Dec 6 15:30 UTC could compare a fresh outside price to a stale Kalshi snapshot
+    for strat in ("crypto", "families", "late_fav"):   # fast-moving prices only
+        db.execute("UPDATE positions SET strategy=? WHERE strategy=? AND opened < '2026-12-06T15:30'",
+                   (strat + "_prefix", strat))
     # first unlimited run (Dec 5, 22:15-22:45 UTC): loose thin fills, restart burst of news moves
     db.execute("UPDATE positions SET status='void' WHERE strategy IN ('thin','news_follow','news_fade')"
                " AND opened >= '2026-12-05T22:15' AND opened < '2026-12-05T22:55'")
@@ -261,8 +265,14 @@ def has_open(db, strategy, key):
                       (strategy, key)).fetchone() is not None
 
 
+# Tested on large samples and clearly losing (Dec 4-6): no longer placing new paper trades.
+# Their results stay on the dashboard.
+DISABLED = {"news_follow", "news_fade", "thin", "thin_follow", "whale", "fade_fav", "fade_fav_mkts",
+            "longshot", "back_fav"}
+
+
 def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
-    if has_open(db, strategy, key):
+    if strategy in DISABLED or has_open(db, strategy, key):
         return None
     rate = CFG["taker_fee"] if rate is None else rate
     cost = sum(l["price"] * l["qty"] + fee(rate, l["price"], l["qty"]) for l in legs)
@@ -510,6 +520,8 @@ def scan_longshot(db, m, t):
 
 
 def scan_thin(db, m, t):
+    if "thin" in DISABLED:
+        return
     if not (m["ybid"] > 0 and 0 < m["yask"] < 1):
         return
     spread = m["yask"] - m["ybid"]
@@ -701,12 +713,15 @@ LABELS = {
     "news_fade": "5b News: fade move",
     "weather": "6  Weather vs forecast", "crypto": "7  Crypto fair value",
     "fade_fav": "8  Fade sports favorites", "vs_books": "9  Kalshi vs sportsbooks",
-    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix)", "families": "12 Ladder vs ranges",
+    "weather_now": "10 Weather: live readings", "whale": "11 Follow big trades", "whale_prefix": "11x Big trades (pre-fix)",
+    "crypto_prefix": "7x Crypto value (pre-fix)", "families_prefix": "12x Ladder vs ranges (pre-fix)",
+    "late_fav_prefix": "21x Late favorites (pre-fix)", "families": "12 Ladder vs ranges",
     "fade_fav_mkts": "13 Fade favorites: markets",
     "calib_edge": "14 Calibration edges", "back_fav": "15 Back favorites near close",
     "thin_follow": "16 Follow trades in quiet mkts", "virtual_elo": "17 eSports player ratings",
     "game_model": "18 Game markets disagree", "weather_ens": "19 Weather: ensemble forecast",
     "book_imb": "20 Order book imbalance", "late_fav": "21 Late favorites (lag study)",
+    "mm": "22 Market maker (sports)",
 }
 
 
@@ -748,6 +763,11 @@ def report(db, out=None):
     if det[0]:
         p(f"Arb gaps seen: {det[0]} (avg {det[1]:.1f} scans open, max {det[2]})."
           " 1 scan means it closed before the next scan.")
+    mmd = db.execute("SELECT v FROM meta WHERE k='mm_diag'").fetchone()
+    if mmd:
+        d = json.loads(mmd[0])
+        p(f"Market maker (last scan): {d['posted']} quotes posted on {d['candidates']} eligible markets,"
+          f" {d['fills']} filled, {d['paused_big_trades']} markets paused after big trades.")
     bd = db.execute("SELECT v FROM meta WHERE k='books_diag'").fetchone()
     if bd:
         d = json.loads(bd[0])
