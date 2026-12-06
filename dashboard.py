@@ -64,6 +64,30 @@ def legs_text(legs):
     return "".join(parts)
 
 
+def lip_html(db):
+    """Liquidity rewards test: estimated rewards vs. losses on the orders that got filled."""
+    try:
+        earned, markets, since = db.execute("SELECT COALESCE(SUM(earned),0), COUNT(DISTINCT ticker), MIN(ts)"
+                                            " FROM lip_rewards").fetchone()
+        rate = db.execute("SELECT COALESCE(SUM(per_hour),0) FROM lip_rewards WHERE ts=(SELECT MAX(ts) FROM lip_rewards)"
+                          ).fetchone()[0]
+    except Exception:
+        return ""
+    fills_pnl, nfills, open_cost = db.execute(
+        "SELECT COALESCE(SUM(CASE WHEN status='settled' THEN payout-cost END),0), COUNT(*),"
+        " COALESCE(SUM(CASE WHEN status='open' THEN cost END),0) FROM positions WHERE strategy='lip'").fetchone()
+    net = earned + fills_pnl
+    return (f'<h2>Liquidity rewards test (paper)</h2><div class="cards">'
+            f'<div class="card"><div class="l">Est. rewards earned</div><div class="v pos">{money(earned)}</div>'
+            f'<div class="muted">{markets} markets since {esc(when(since))}</div></div>'
+            f'<div class="card"><div class="l">Current pace</div><div class="v">{money(rate)}/hr</div>'
+            f'<div class="muted">100 contracts each side at best price</div></div>'
+            f'<div class="card"><div class="l">Fills (settled)</div><div class="v {"pos" if fills_pnl >= 0 else "neg"}">'
+            f'{money(fills_pnl, True)}</div><div class="muted">{nfills} filled, {money(open_cost)} still open</div></div>'
+            f'<div class="card"><div class="l">Net so far</div><div class="v {"pos" if net >= 0 else "neg"}">'
+            f'{money(net, True)}</div><div class="muted">rewards + settled fills</div></div></div>')
+
+
 def build(db, out="index.html"):
     start = k.CFG["bankroll"]
     cash = k.cash_available(db)
@@ -185,6 +209,7 @@ b.yes {{ color:#0969da; }} b.no {{ color:#8250df; }}
   <div class="card"><div class="l">In open trades</div><div class="v">{money(open_val)}</div><div class="muted">cost {money(open_cost)}</div></div>
   <div class="card"><div class="l">Realized P&amp;L</div><div class="v {"pos" if realized >= 0 else "neg"}">{money(realized, True)}</div><div class="muted">from settled trades</div></div>
 </div>
+{lip_html(db)}
 <div class="panel">{chart(runs, start)}</div>
 <h2>By strategy</h2>
 {table(["Strategy", "Hold P&amp;L", "Cash-out P&amp;L", "Opposite side", "Trades", "Settled", "Won", "Hold ROI", "Open"], strat_rows, "")}

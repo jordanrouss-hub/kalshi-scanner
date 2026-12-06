@@ -1135,7 +1135,7 @@ def scan_mm(db, markets, t):
                         " WHERE status='resting'").fetchall()
     since = min([q[5] for q in open_q] + [t.timestamp() - 600])
     try:
-        trs = recent_trades(since)
+        trs = trades_since(since, t)
     except Exception as e:
         print("market maker: trade feed failed:", e)
         return
@@ -1197,6 +1197,145 @@ def scan_mm(db, markets, t):
                             "paused_big_trades": len(big_recent)}),))
 
 
+# ------------------------------------------------------------------ liquidity rewards (Kalshi pays resting orders)
+
+LIP = dict(qty=100, max_markets=60, unit=100.0)   # unit: divisor to turn period_reward into dollars (calibrate)
+_programs = {"ts": 0, "list": []}
+_trade_cache = {"key": None, "trs": {}}
+
+
+def trades_since(since, t):
+    """Trade feed shared by the market maker and the rewards test, fetched once per scan."""
+    key = (int(since) // 60, t.isoformat())
+    if _trade_cache["key"] != key:
+        _trade_cache.update(key=key, trs=recent_trades(since))
+    return _trade_cache["trs"]
+
+
+def liquidity_programs(db, t):
+    if time.time() - _programs["ts"] < 1800 and _programs["list"]:
+        return _programs["list"]
+    out, cursor = [], ""
+    params = {"status": "active", "type": "liquidity", "limit": 1000}
+    for _ in range(10):
+        p = dict(params, **({"cursor": cursor} if cursor else {}))
+        try:
+            d = k.GET("/incentive_programs", p)
+        except Exception:
+            if "status" in params:            # filters not supported: fetch everything, filter ourselves
+                params = {"limit": 1000}
+                continue
+            raise
+        out += d.get("incentive_programs") or []
+        cursor = d.get("next_cursor") or d.get("cursor") or ""
+        if not cursor:
+            break
+    now = t.timestamp()
+    live = []
+    for pr in out:
+        st, en = k.parse_ts(pr.get("start_date") or ""), k.parse_ts(pr.get("end_date") or "")
+        kind = (pr.get("incentive_type") or "").lower()
+        if st and en and st.timestamp() <= now < en.timestamp() and "volume" not in kind:
+            live.append(pr)
+    db.execute("INSERT OR REPLACE INTO meta VALUES('lip_sample', ?)", (json.dumps(out[:5]),))
+    _programs.update(ts=time.time(), list=live)
+    return live
+
+
+def side_score(levels, mine_price, mine_qty, target, disc):
+    """Kalshi-style score for one side: walk from the best price down, counting resting size until the
+    target is reached; each order scores size x discount^(ticks from best). Our order joins the back of
+    the line at its price. Returns (our score, everyone's score)."""
+    book = sorted([(p, q, False) for p, q in levels] + [(mine_price, mine_qty, True)], key=lambda x: (-x[0], x[2]))
+    best = book[0][0]
+    remaining, total, ours = target, 0.0, 0.0
+    for p, q, mine in book:
+        if remaining <= 0:
+            break
+        take = min(q, remaining)
+        w = take * disc ** round((best - p) * 100)
+        total += w
+        if mine:
+            ours += w
+        remaining -= take
+    return ours, total
+
+
+def scan_lip(db, markets, t):
+    db.execute("CREATE TABLE IF NOT EXISTS lip_quotes(id INTEGER PRIMARY KEY, ticker TEXT, side TEXT, price REAL,"
+               " qty INTEGER, placed REAL, status TEXT, name TEXT, close TEXT, category TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS lip_rewards(ts TEXT, ticker TEXT, share REAL, per_hour REAL, earned REAL)")
+    try:
+        progs = liquidity_programs(db, t)
+    except Exception as e:
+        print("incentive programs unavailable:", e)
+        return
+    by_ticker = {m["ticker"]: m for m in markets}
+    now = t.timestamp()
+    # 1) fills on last round's virtual orders (same strict rules as the market maker)
+    open_q = db.execute("SELECT id, ticker, side, price, qty, placed, name, close, category FROM lip_quotes"
+                        " WHERE status='resting'").fetchall()
+    if open_q:
+        trs = trades_since(min(q[5] for q in open_q), t)
+        for qid, tk, side, price, qty, placed, name, close, cat in open_q:
+            after = [x for x in trs.get(tk, []) if x[0] >= placed]
+            if side == "bid":
+                hits = [x for x in after if x[3] == "no" and x[1] <= price + 1e-9]
+                through = any(x[1] < price - 1e-9 for x in hits)
+            else:
+                hits = [x for x in after if x[3] == "yes" and x[1] >= price - 1e-9]
+                through = any(x[1] > price + 1e-9 for x in hits)
+            filled_qty = qty if through else min(qty, sum(x[2] for x in hits))
+            if filled_qty >= 1:
+                leg = (dict(ticker=tk, side="yes", price=price, qty=int(filled_qty), close=close, name=name, category=cat)
+                       if side == "bid" else
+                       dict(ticker=tk, side="no", price=round(1 - price, 4), qty=int(filled_qty), close=close,
+                            name=name, category=cat))
+                k.open_position(db, "lip", f"{tk}:lq{qid}", [leg], t,
+                                f"rewards order {'bid' if side == 'bid' else 'ask'} filled at {price * 100:.0f}c",
+                                rate=k.CFG["maker_fee"])
+            db.execute("UPDATE lip_quotes SET status=? WHERE id=?", ("filled" if filled_qty >= 1 else "expired", qid))
+    # 2) rewards we'd earn over the next 5 minutes, then post this round's virtual orders
+    last = db.execute("SELECT MAX(ts) FROM lip_rewards").fetchone()[0]
+    mins = min(10.0, (now - k.parse_ts(last).timestamp()) / 60) if last else 5.0
+    done = 0
+    for pr in progs:
+        if done >= LIP["max_markets"]:
+            break
+        m = by_ticker.get(pr.get("market_ticker"))
+        if not m or not (m["ybid"] > 0 and 0 < m["yask"] < 1):
+            continue
+        try:
+            ob = k.GET(f"/markets/{m['ticker']}/orderbook", {"depth": 30}).get("orderbook_fp") or {}
+        except Exception:
+            continue
+        yes = [(k.num(p), k.num(q)) for p, q in ob.get("yes_dollars") or []]
+        no = [(k.num(p), k.num(q)) for p, q in ob.get("no_dollars") or []]
+        if not yes or not no:
+            continue
+        target = k.num(pr.get("target_size")) or 100
+        disc = (k.num(pr.get("discount_factor_bps")) or 5000) / 10000
+        ybest, nbest = max(p for p, _ in yes), max(p for p, _ in no)
+        oy, ty = side_score(yes, ybest, LIP["qty"], target, disc)
+        on, tn = side_score(no, nbest, LIP["qty"], target, disc)
+        two_sided = sum(q for _, q in yes) + LIP["qty"] >= target and sum(q for _, q in no) + LIP["qty"] >= target
+        st, en = k.parse_ts(pr["start_date"]), k.parse_ts(pr["end_date"])
+        per_sec = k.num(pr.get("period_reward")) / LIP["unit"] / max((en - st).total_seconds(), 1)
+        share = (oy + on) / (ty + tn) if two_sided and ty + tn > 0 else 0.0
+        per_hour = per_sec * 3600 * share
+        db.execute("INSERT INTO lip_rewards VALUES(?,?,?,?,?)",
+                   (t.isoformat(), m["ticker"], share, per_hour, per_hour * mins / 60))
+        for side, price in (("bid", ybest), ("ask", round(1 - nbest, 4))):
+            db.execute("INSERT INTO lip_quotes(ticker, side, price, qty, placed, status, name, close, category)"
+                       " VALUES(?,?,?,?,?,'resting',?,?,?)",
+                       (m["ticker"], side, price, LIP["qty"], now, m["name"], m["close"], m["category"]))
+        done += 1
+        time.sleep(0.05)
+    db.execute("DELETE FROM lip_quotes WHERE status<>'resting' AND placed < ?", (now - 3 * 86400,))
+    db.execute("INSERT OR REPLACE INTO meta VALUES('lip_diag', ?)",
+               (json.dumps({"ts": t.isoformat(), "programs": len(progs), "measured": done}),))
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
@@ -1204,7 +1343,7 @@ def run_all(db, markets, t, alerts):
     _books = None
     _obs.clear()
     _ens.clear()
-    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav, scan_mm):
+    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav, scan_mm, scan_lip):
         try:
             fn(db, markets, t)
         except Exception as e:

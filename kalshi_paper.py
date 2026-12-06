@@ -721,7 +721,7 @@ LABELS = {
     "thin_follow": "16 Follow trades in quiet mkts", "virtual_elo": "17 eSports player ratings",
     "game_model": "18 Game markets disagree", "weather_ens": "19 Weather: ensemble forecast",
     "book_imb": "20 Order book imbalance", "late_fav": "21 Late favorites (lag study)",
-    "mm": "22 Market maker (sports)",
+    "mm": "22 Market maker (sports)", "lip": "23 Liquidity rewards: fills",
 }
 
 
@@ -763,6 +763,14 @@ def report(db, out=None):
     if det[0]:
         p(f"Arb gaps seen: {det[0]} (avg {det[1]:.1f} scans open, max {det[2]})."
           " 1 scan means it closed before the next scan.")
+    try:
+        lr = db.execute("SELECT COUNT(DISTINCT ticker), COALESCE(SUM(earned),0), MIN(ts) FROM lip_rewards").fetchone()
+        fills = db.execute("SELECT COALESCE(SUM(CASE WHEN status='settled' THEN payout-cost END),0),"
+                           " COUNT(*) FROM positions WHERE strategy='lip'").fetchone()
+        p(f"Liquidity rewards (paper): est. rewards ${lr[1]:,.2f} across {lr[0]} markets since {(lr[2] or '')[:16]};"
+          f" fills: {fills[1]} positions, settled P&L ${fills[0]:+,.2f}. Net = rewards + fill P&L.")
+    except sqlite3.OperationalError:
+        pass
     mmd = db.execute("SELECT v FROM meta WHERE k='mm_diag'").fetchone()
     if mmd:
         d = json.loads(mmd[0])
