@@ -1,0 +1,40 @@
+name: Kalshi in-play study
+
+on:
+  push:
+    branches: [main]
+    paths: [nbamodel.py, .github/workflows/inplay.yml]
+  schedule:
+    - cron: "41 13 * * *"   # daily, adds last night's games
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-nbamodel
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  inplay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin nbamodel 2>/dev/null; then
+            git show origin/nbamodel:nbamodel.json > nbamodel.json 2>/dev/null || rm -f nbamodel.json
+          fi
+
+      - name: Rate teams and compare with Kalshi
+        run: python3 nbamodel.py
+
+      - name: Save to the nbamodel branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp nbamodel.json nbamodel.html /tmp/out/
+          cd /tmp/out && git init -q -b nbamodel && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "nbamodel $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" nbamodel

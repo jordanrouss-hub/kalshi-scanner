@@ -202,7 +202,7 @@ tr:last-child td {{ border-bottom:0; }}
 b.yes {{ color:#0969da; }} b.no {{ color:#8250df; }}
 </style></head><body><main>
 <h1>Kalshi paper portfolio</h1>
-<div class="muted"><a href="fastbot.html"><b>Fast crypto bot</b></a> &middot; <a href="gridbot.html"><b>Grid bot</b></a> &middot; <a href="calibration.html">Calibration study</a> &middot; <a href="lag.html">Lag study</a> &middot; <a href="inplay.html">In-play study</a> &middot; <a href="markouts.html">Markout study</a> &middot; Imaginary {money(start)} &middot; last scan {esc(when(last_scan[0]))} &middot; {last_scan[1]} scans &middot; refreshes every 5 min</div>
+<div class="muted"><a href="fastbot.html"><b>Fast crypto bot</b></a> &middot; <a href="gridbot.html"><b>Grid bot</b></a> &middot; <a href="calibration.html">Calibration study</a> &middot; <a href="lag.html">Lag study</a> &middot; <a href="inplay.html">In-play study</a> &middot; <a href="markouts.html">Markout study</a> &middot; <a href="nbamodel.html"><b>NBA model</b></a> &middot; Imaginary {money(start)} &middot; last scan {esc(when(last_scan[0]))} &middot; {last_scan[1]} scans &middot; refreshes every 5 min</div>
 <div class="cards">
   <div class="card"><div class="l">Total value</div><div class="v">{money(equity)}</div><div class="{"pos" if change >= 0 else "neg"}">{money(change, True)} ({change / start:+.1%})</div></div>
   <div class="card"><div class="l">Total P&amp;L</div><div class="v {"pos" if change >= 0 else "neg"}">{money(change, True)}</div><div class="muted">settled + open, all strategies</div></div>
