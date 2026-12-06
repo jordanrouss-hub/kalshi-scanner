@@ -843,6 +843,15 @@ def scan_virtual(db, markets, t):
         names = re.findall(r"\(([^()]+)\)", m["title"])
         if len(names) != 2:
             continue
+        # ticker carries the scheduled start (Eastern time): KXESOCCERGAME-26DEC050328... = Dec 5, 3:28am
+        st = re.search(r"-(\d{2})([A-Z]{3})(\d{2})(\d{2})(\d{2})", m["event"])
+        if not st or st.group(2) not in MONTHS:
+            continue
+        start = datetime(2000 + int(st.group(1)), MONTHS[st.group(2)], int(st.group(3)), int(st.group(4)),
+                         int(st.group(5)), tzinfo=timezone.utc) + timedelta(hours=5)
+        if start < t + timedelta(minutes=2):
+            continue   # game started (or about to): the market knows the live score, the ratings don't
+        mid = (m["ybid"] + m["yask"]) / 2
         a, b = names[0].strip().lower(), names[1].strip().lower()
         if games.get((series, a), 0) < 15 or games.get((series, b), 0) < 15:
             continue
@@ -857,6 +866,8 @@ def scan_virtual(db, markets, t):
         elif handle(m["yes_sub"]) == b:
             fair = (1 - e) * (1 - d)
         else:
+            continue
+        if abs(fair - mid) > 0.30:
             continue
         before = db.execute("SELECT COUNT(*) FROM positions WHERE strategy='virtual_elo'").fetchone()[0]
         edge_trade(db, "virtual_elo", m, fair, t,
