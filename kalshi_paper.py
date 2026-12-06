@@ -61,7 +61,7 @@ CFG = dict(
 )
 EXIT_STRATS = ("pick", "longshot", "thin", "news_follow", "news_fade", "weather", "crypto", "fade_fav", "vs_books",
                "weather_now", "whale", "families", "fade_fav_mkts", "calib_edge", "back_fav", "thin_follow",
-               "virtual_elo", "game_model", "weather_ens", "book_imb")
+               "virtual_elo", "game_model", "weather_ens", "book_imb", "late_fav")
 TIMED_EXIT = {"book_imb": 30}   # minutes: judged on where the price is 30 minutes later
 
 # ---------------------------------------------------------------- helpers
@@ -706,7 +706,7 @@ LABELS = {
     "calib_edge": "14 Calibration edges", "back_fav": "15 Back favorites near close",
     "thin_follow": "16 Follow trades in quiet mkts", "virtual_elo": "17 eSports player ratings",
     "game_model": "18 Game markets disagree", "weather_ens": "19 Weather: ensemble forecast",
-    "book_imb": "20 Order book imbalance",
+    "book_imb": "20 Order book imbalance", "late_fav": "21 Late favorites (lag study)",
 }
 
 

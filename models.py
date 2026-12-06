@@ -655,6 +655,34 @@ def scan_back_fav(db, markets, t):
                             f"favorite {side.upper()} @{price * 100:.0f}c, {hours * 60:.0f} min before close")
 
 
+# ------------------------------------------------------------------ late favorites (from the lag study)
+
+LATE_SERIES = ("KXBTCD", "KXETHD", "KXSOLD", "KXXRPD", "KXNCAAWBGAME", "KXNCAAFSPREAD", "KXNCAAF1HSPREAD",
+               "KXEBASKETBALLGAME", "KXHIGH")
+
+
+def scan_late_fav(db, markets, t):
+    """Lag study: in these market types, once one side's price is 90c+ in the final stretch it rarely loses,
+    yet it can take minutes to reach 99c. Buy that side at 90-97c within 20 minutes of the expected finish."""
+    for m in markets:
+        if not m["event"].startswith(LATE_SERIES):
+            continue
+        ref = m["expires"] or m["close"]
+        mins = k.days_until(ref, t) * 1440 if ref else -1
+        if not 0 < mins <= 20:
+            continue
+        if m["ybid"] >= 0.90 and 0 < m["yask"] <= 0.97 and m["yask_sz"] >= 1:
+            side, price, size = "yes", m["yask"], m["yask_sz"]
+        elif 0 < m["yask"] <= 0.10 and m["ybid"] > 0 and m["nask"] <= 0.97 and m["ybid_sz"] >= 1:
+            side, price, size = "no", m["nask"], m["ybid_sz"]
+        else:
+            continue
+        qty = int(min(10 / price, size))
+        if qty >= 1:
+            k.open_position(db, "late_fav", m["ticker"], [k.leg(m, side, price, qty)], t,
+                            f"{side.upper()} at {price * 100:.0f}c, {mins:.0f} min before finish")
+
+
 # ------------------------------------------------------------------ calibration-driven edges
 
 _calib = {"mtime": None, "cells": {}}
@@ -1021,7 +1049,7 @@ def run_all(db, markets, t, alerts):
     _books = None
     _obs.clear()
     _ens.clear()
-    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav):
+    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav):
         try:
             fn(db, markets, t)
         except Exception as e:
