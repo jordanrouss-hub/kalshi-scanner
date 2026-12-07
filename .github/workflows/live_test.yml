@@ -1,0 +1,30 @@
+name: Live connection test
+
+on:
+  push:
+    branches: [main]
+    paths: [live.py, .github/workflows/live_test.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet cryptography
+      - name: Balance check, one 1c order, cancel
+        env:
+          KALSHI_KEY_ID: ${{ secrets.KALSHI_KEY_ID }}
+          KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
+        run: python3 live.py test > /dev/null
+      - name: Save result to the live branch
+        if: always()
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp live_test.json /tmp/out/ 2>/dev/null || echo '{"ok": false, "note": "script crashed"}' > /tmp/out/live_test.json
+          cd /tmp/out && git init -q -b live && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com commit -qm "live test" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" live
