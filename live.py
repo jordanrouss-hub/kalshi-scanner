@@ -100,7 +100,8 @@ class Kalshi:
     def move(self, dollars, src, dst):
         """Move cash between exchange shards (crypto markets live on their own shard). No clearing delay."""
         return self.req("POST", "/portfolio/intra_exchange_instance_transfer",
-                        body={"amount": int(round(dollars * 10000)), "source_exchange_shard": int(src),
+                        body={"amount": int(round(dollars * 10000)), "source": "event_contract",
+                              "destination": "event_contract", "source_exchange_shard": int(src),
                               "destination_exchange_shard": int(dst)})
 
     def cancel(self, order_id):
