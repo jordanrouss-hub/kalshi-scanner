@@ -97,6 +97,12 @@ class Kalshi:
                 "client_order_id": f"{tag}-{uuid.uuid4().hex[:16]}"}
         return self.req("POST", "/portfolio/events/orders", body=body)
 
+    def move(self, dollars, src, dst):
+        """Move cash between exchange shards (crypto markets live on their own shard). No clearing delay."""
+        return self.req("POST", "/portfolio/intra_exchange_instance_transfer",
+                        body={"amount": int(round(dollars * 10000)), "source_exchange_shard": int(src),
+                              "destination_exchange_shard": int(dst)})
+
     def cancel(self, order_id):
         return self.req("DELETE", f"/portfolio/events/orders/{order_id}")
 
@@ -136,6 +142,10 @@ def connection_test():
         out["market_exchange_index"] = (md.get("market") or {}).get("exchange_index")
     if not mk:
         return out
+    shard = out.get("market_exchange_index") or 0
+    if shard:
+        code, d = k.move(1.00, 0, shard)          # $1 to the market's shard for the test
+        step(f"move $1 to shard {shard}", code, d, keep=("transfer_id", "error", "message", "code", "details"))
     code, d = k.buy(mk, "yes", 1, 0.01, post_only=True, tag="conntest")
     step("place 1 contract at 1c", code, d)
     oid = (d or {}).get("order_id") or ((d or {}).get("order") or {}).get("order_id")
