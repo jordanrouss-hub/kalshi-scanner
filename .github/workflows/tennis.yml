@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: [tennis.py, .github/workflows/tennis.yml]
   schedule:
-    - cron: "53 14 * * *"   # daily, adds newly settled matches
+    - cron: "53 */3 * * *"   # daily, adds newly settled matches
   workflow_dispatch:
 
 concurrency:

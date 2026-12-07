@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 import kalshi_paper as k
 
 OUT = "tennis.json"
+MAX_CANDLES = 6000
 YEARS = range(2016, datetime.now(timezone.utc).year + 1)
 SACK = [("atp", "https://raw.githubusercontent.com/JeffSackmann/tennis_atp/master/atp_matches_{y}.csv"),
         ("chall", "https://raw.githubusercontent.com/JeffSackmann/tennis_atp/master/atp_matches_qual_chall_{y}.csv"),
@@ -311,8 +312,13 @@ def main():
             pass
     series = tennis_series()
     matches = kalshi_matches(series, existing)
-    for m in matches.values():
-        if m.get("price") is None:
+    todo = sorted((m for m in matches.values() if m.get("price") is None), key=lambda m: m["close"] or "", reverse=True)
+    DIAG["unpriced_before"] = len(todo)
+    started = time.time()
+    for i, m in enumerate(todo):
+        if i >= MAX_CANDLES or time.time() - started > 75 * 60:   # finish in chunks; later runs resume
+            break
+        if True:
             try:
                 m["price"] = pregame(m)
             except Exception:  # noqa: BLE001
@@ -321,6 +327,7 @@ def main():
     sack = sackmann()
     run_elo(sack, matches)
     res = evaluate(matches)
+    DIAG["unpriced_after"] = sum(1 for m in matches.values() if m.get("price") is None)
     DIAG["priced"] = sum(1 for m in matches.values() if (m.get("price") or {}).get("pre"))
     json.dump(dict(matches=list(matches.values()), result=res, diag=DIAG), open(OUT, "w"))
     open("tennis.html", "w").write(render(res))
