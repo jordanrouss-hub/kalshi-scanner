@@ -14,10 +14,11 @@ on:
 
 concurrency:
   group: kalshi-live
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   live:
@@ -38,3 +39,12 @@ jobs:
           cd /tmp/out && git init -q -b livestatus && git add . &&
           git -c user.name=scanner -c user.email=scanner@users.noreply.github.com commit -qm "status" &&
           git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" livestatus
+      - name: Start the next run (GitHub's hourly schedule skips runs, so each run hands off to the next)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git fetch -q --depth=1 origin main
+          if [ "$(git show origin/main:live_mode.txt | tr -d '[:space:]')" != "off" ]; then
+            gh workflow run live_bot.yml --ref main -f minutes=54 || true
+          fi
