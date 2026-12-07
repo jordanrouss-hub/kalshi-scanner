@@ -104,8 +104,18 @@ class Kalshi:
                               "destination": "event_contract", "source_exchange_shard": int(src),
                               "destination_exchange_shard": int(dst)})
 
-    def cancel(self, order_id):
-        return self.req("DELETE", f"/portfolio/events/orders/{order_id}")
+    def cancel(self, order_id, shard=None):
+        code, d = self.req("DELETE", f"/portfolio/events/orders/{order_id}",
+                           {"exchange_index": shard} if shard is not None else None)
+        if code == 404 and shard is None:                 # orders live on their market's shard
+            for sh in (2, 1, 3, 0):
+                code, d = self.req("DELETE", f"/portfolio/events/orders/{order_id}", {"exchange_index": sh})
+                if code == 200:
+                    break
+        return code, d
+
+    def cancel_all(self):
+        return self.req("DELETE", "/portfolio/events/orders")
 
 
 def connection_test():
@@ -152,8 +162,13 @@ def connection_test():
     oid = (d or {}).get("order_id") or ((d or {}).get("order") or {}).get("order_id")
     if oid:
         time.sleep(2)
-        code, d = k.cancel(oid)
+        code, d = k.cancel(oid, shard)
         step("cancel", code, d)
+        if code != 200:
+            code, d = k.cancel(oid)
+            step("cancel retry", code, d)
+        c3, d3 = k.cancel_all()                      # belt and braces: nothing left resting after a test
+        step("cancel all", c3, d3)
     out["ok"] = bool(oid) and code == 200
     return out
 
