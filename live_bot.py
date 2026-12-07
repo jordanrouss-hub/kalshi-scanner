@@ -136,6 +136,26 @@ def order_bid(o):
         return ("no", round(1 - px("yes"), 4)) if side == "yes" else ("yes", round(1 - px("no"), 4))
     return side, px(side)
 
+MONTHS = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV",
+                                      "DEC"), 1)}
+
+
+def period_over(ticker):
+    """True when the ticker's date code (e.g. 26DEC06) is today or earlier: the thing being measured has
+    already happened and someone may know the answer before it's published. Those markets are the worst
+    place to rest orders."""
+    import re
+    for part in ticker.split("-")[1:]:
+        m = re.match(r"(\d{2})([A-Z]{3})(\d{2})", part)
+        if m and m.group(2) in MONTHS:
+            try:
+                d = datetime(2000 + int(m.group(1)), MONTHS[m.group(2)], int(m.group(3)), tzinfo=timezone.utc)
+            except ValueError:
+                return False
+            return d.date() <= datetime.now(timezone.utc).date()
+    return False
+
+
 def lip(kc, live_on, orders, pos, fills):
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
@@ -149,7 +169,7 @@ def lip(kc, live_on, orders, pos, fills):
     cands = []
     for pr in progs:
         t = pr.get("market_ticker") or ""
-        if any(w in t.upper() for w in SKIP):
+        if any(w in t.upper() for w in SKIP) or period_over(t):
             continue
         st, en = k.parse_ts(pr.get("start_date")), k.parse_ts(pr.get("end_date"))
         days = max((en - st).total_seconds(), 1) / 86400
