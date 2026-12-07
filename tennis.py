@@ -62,7 +62,9 @@ def sackmann():
         for y in YEARS:
             try:
                 txt = fetch_text(tmpl.format(y=y))
-            except Exception:  # noqa: BLE001  (missing years are normal)
+            except Exception as e:  # noqa: BLE001  (missing years are normal)
+                DIAG.setdefault("sackmann_errors", []).append(f"{tag} {y}: {str(e)[:60]}")
+                DIAG["sackmann_errors"] = DIAG["sackmann_errors"][-6:]
                 continue
             for r in csv.DictReader(io.StringIO(txt)):
                 d = r.get("tourney_date") or ""
@@ -79,6 +81,12 @@ def sackmann():
     return out
 
 
+MATCH_SERIES = {"KXATPMATCH": "ATP", "KXWTAMATCH": "WTA", "KXATPCHALLENGERMATCH": "ATP Challenger",
+                "KXWTACHALLENGERMATCH": "WTA Challenger", "KXITFMATCH": "ITF men", "KXITFWMATCH": "ITF women",
+                "KXDAVISCUPMATCH": "Davis Cup", "KXLIGAPROMATCH": "Table tennis", "KXTTELITEMATCH": "Table tennis",
+                "KXTTSTARMATCH": "Table tennis"}
+
+
 def tennis_series():
     found, cursor = [], ""
     for _ in range(20):
@@ -93,8 +101,10 @@ def tennis_series():
         cursor = d.get("cursor") or ""
         if not cursor:
             break
-    DIAG["series"] = found[:40]
-    return found
+    DIAG["series_found"] = len(found)
+    # only whole-match winner markets: set winners, doubles and totals on the same match would leak results
+    return [(t, ti) for t, ti in found if t in MATCH_SERIES] + \
+           [(t, t) for t in MATCH_SERIES if t not in {x for x, _ in found}]
 
 
 def tier_of(series, title):
@@ -110,7 +120,9 @@ def tier_of(series, title):
 
 def kalshi_matches(series_list, existing):
     """Settled two-player events: [{ev, series, tier, close, p1, p2, winner, ticker1, title}]."""
-    have = {m["ev"]: m for m in existing.get("matches", [])}
+    have = {m["ev"]: m for m in existing.get("matches", []) if m["series"] in MATCH_SERIES}
+    for m in have.values():
+        m["tier"] = MATCH_SERIES[m["series"]]
     out = dict(have)
     for series, title in series_list:
         cursor, events = "", {}
@@ -134,7 +146,7 @@ def kalshi_matches(series_list, existing):
             if res != {"yes", "no"}:
                 continue
             win = a if a.get("result") == "yes" else b
-            out[ev] = dict(ev=ev, series=series, tier=tier_of(series, title), title=a.get("title"),
+            out[ev] = dict(ev=ev, series=series, tier=MATCH_SERIES.get(series, tier_of(series, title)), title=a.get("title"),
                            close=a.get("close_time"), p1=a["yes_sub_title"], p2=b["yes_sub_title"],
                            t1=a["ticker"], winner=win["yes_sub_title"], price=None)
     DIAG["kalshi_matches"] = len(out)
@@ -195,12 +207,16 @@ class Elo:
 
 
 def run_elo(sack, matches):
-    """Walk Sackmann results, then Kalshi results after Sackmann ends, predicting each Kalshi match first."""
+    """Sackmann results (day resolution), then Kalshi results. Each Kalshi match is predicted at the time of
+    its pregame price and only learned from at its close, so nothing from the match itself leaks in."""
     last_sack = max((m["t"] for m in sack), default="0000")
-    stream = [(m["t"], 0, m["n"], m) for m in sack]
+    stream = [(f"{m['t']}T00:00:00", 0, m["n"], m) for m in sack]
     for m in matches.values():
-        t = (m["close"] or "")[:10]
-        stream.append((t, 1, 0, m))          # Kalshi matches sort after same-day Sackmann matches
+        close = m["close"] or ""
+        pre = (m.get("price") or {}).get("pre")
+        when = datetime.fromtimestamp(pre[2], timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") if pre and pre[2] else close[:19]
+        stream.append((when, 1, 0, m))             # predict
+        stream.append((close[:19], 2, 0, m))       # learn
     stream.sort(key=lambda x: (x[0], x[1], x[2]))
     elo = Elo()
     for t, kind, _, m in stream:
@@ -209,9 +225,10 @@ def run_elo(sack, matches):
             continue
         a, b = key(m["p1"]), key(m["p2"])
         surf = elo.last_surf.get(a) or elo.last_surf.get(b)
-        m["elo"] = round(elo.prob(a, b, surf), 4)
-        m["known"] = min(elo.n.get(a, 0), elo.n.get(b, 0))
-        if t > last_sack:                    # not in Sackmann yet: learn from Kalshi's result
+        if kind == 1:
+            m["elo"] = round(elo.prob(a, b, surf), 4)
+            m["known"] = min(elo.n.get(a, 0), elo.n.get(b, 0))
+        elif t[:10] > last_sack:                   # not in Sackmann: learn from Kalshi's result
             w = key(m["winner"])
             elo.update(w, b if w == a else a, surf)
 
