@@ -7,6 +7,10 @@ on:
     branches: [main]
     paths: [live_bot.py, live.py, .github/workflows/live_bot.yml]
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to loop"
+        default: "54"
 
 concurrency:
   group: kalshi-live
@@ -26,7 +30,7 @@ jobs:
         env:
           KALSHI_KEY_ID: ${{ secrets.KALSHI_KEY_ID }}
           KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
-        run: python3 live_bot.py 54 > /dev/null 2>&1 || true
+        run: python3 live_bot.py "${{ inputs.minutes || '54' }}" > /dev/null 2>&1 || true
       - name: Save run status
         if: always()
         run: |
