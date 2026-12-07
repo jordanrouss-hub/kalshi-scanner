@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
-HOST = "https://api.elections.kalshi.com"
+HOST = "https://external-api.kalshi.com"
 BASE = "/trade-api/v2"
 
 # hard limits, checked on every order no matter which strategy asks
@@ -89,18 +89,21 @@ class Kalshi:
             return 0, {"error": f"order over limits: {count} @ {price_c}c"}
         if len(self.resting_orders()) >= LIMITS["max_open_orders"]:
             return 0, {"error": "too many open orders"}
-        body = {"ticker": ticker, "action": "buy", "side": side, "count": int(count), "type": "limit",
-                f"{side}_price": price_c, "client_order_id": f"{tag}-{uuid.uuid4().hex[:16]}",
-                "post_only": bool(post_only)}
-        return self.req("POST", "/portfolio/orders", body=body)
+        # V2 orders are quoted on the YES leg: buying YES is a bid at p, buying NO at p is an ask on YES at 1-p
+        yes_c = price_c if side == "yes" else 100 - price_c
+        body = {"ticker": ticker, "side": "bid" if side == "yes" else "ask", "count": f"{int(count)}.00",
+                "price": f"{yes_c / 100:.4f}", "time_in_force": "good_till_canceled",
+                "self_trade_prevention_type": "maker", "post_only": bool(post_only),
+                "client_order_id": f"{tag}-{uuid.uuid4().hex[:16]}"}
+        return self.req("POST", "/portfolio/events/orders", body=body)
 
     def cancel(self, order_id):
-        return self.req("DELETE", f"/portfolio/orders/{order_id}")
+        return self.req("DELETE", f"/portfolio/events/orders/{order_id}")
 
 
 def connection_test():
     out = dict(ts=datetime.now(timezone.utc).isoformat(), steps=[])
-    def step(name, code, d, keep=("order", "error", "message", "code", "details")):
+    def step(name, code, d, keep=("order_id", "client_order_id", "fill_count", "remaining_count", "reduced_by", "order", "error", "message", "code", "details")):
         slim = {k: v for k, v in (d or {}).items() if k in keep}
         if "order" in slim and isinstance(slim["order"], dict):
             o = slim["order"]
@@ -128,7 +131,7 @@ def connection_test():
         return out
     code, d = k.buy(mk, "yes", 1, 0.01, post_only=True, tag="conntest")
     step("place 1 contract at 1c", code, d)
-    oid = ((d or {}).get("order") or {}).get("order_id")
+    oid = (d or {}).get("order_id") or ((d or {}).get("order") or {}).get("order_id")
     if oid:
         time.sleep(2)
         code, d = k.cancel(oid)
