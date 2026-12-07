@@ -175,11 +175,14 @@ def lip(kc, live_on, orders, pos, fills):
         days = max((en - st).total_seconds(), 1) / 86400
         cands.append((k.num(pr.get("period_reward")) / 10000 / days, t, pr))
     cands.sort(reverse=True)
-    keep, placed, cancelled = set(), 0, 0
+    keep, placed, cancelled, events_used = set(), 0, 0, set()
     for per_day, t, pr in cands:
         if len(keep) >= LIPL["markets"]:
             break
         if t in filled:                                # filled before: hold to settlement, stop quoting
+            continue
+        ev = t.rsplit("-", 1)[0]
+        if ev in events_used:                          # one market per event: spread the risk
             continue
         try:
             mk = (k.GET(f"/markets/{t}").get("market") or {})
@@ -198,6 +201,7 @@ def lip(kc, live_on, orders, pos, fills):
         if yb + nb >= 1:
             continue
         keep.add(t)
+        events_used.add(ev)
         want = {"yes": yb, "no": nb}
         have = {}
         for o in mine.get(t, []):
