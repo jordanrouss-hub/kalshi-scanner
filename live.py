@@ -114,7 +114,11 @@ def connection_test():
     out["key_type"] = type(k.key).__name__
     code, d = k.balance()
     # the repo is public: record only that the call worked and whether funds exist, never the amount
-    out["steps"].append(dict(step="balance", http=code, funded=bool((d or {}).get("balance")),
+    bal = (d or {}).get("balance") or 0
+    # amounts stay private: only coarse flags and which exchange shards hold money
+    out["steps"].append(dict(step="balance", http=code, funded=bool(bal), at_least_1=bal >= 100, at_least_50=bal >= 5000,
+                             shards=[(x.get("exchange_index"), float(x.get("balance") or 0) > 0)
+                                     for x in (d or {}).get("balance_breakdown") or []],
                              error=(d or {}).get("error") or (d or {}).get("message")))
     if code != 200:
         return out
@@ -127,6 +131,9 @@ def connection_test():
             mk = m["ticker"]
             break
     out["test_market"] = mk
+    if mk:
+        c2, md = k.req("GET", f"/markets/{mk}")
+        out["market_exchange_index"] = (md.get("market") or {}).get("exchange_index")
     if not mk:
         return out
     code, d = k.buy(mk, "yes", 1, 0.01, post_only=True, tag="conntest")
