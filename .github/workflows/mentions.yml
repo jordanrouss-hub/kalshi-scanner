@@ -1,0 +1,40 @@
+name: Kalshi mentions speed study
+
+on:
+  push:
+    branches: [main]
+    paths: [mentions.py, .github/workflows/mentions.yml]
+  schedule:
+    - cron: "7 */6 * * *"   # every 6 hours, adds newly settled markets
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-mentions
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  mentions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load earlier results
+        run: |
+          if git fetch --depth=1 origin mentions 2>/dev/null; then
+            git show origin/mentions:mentions.json > mentions.json 2>/dev/null || rm -f mentions.json
+          fi
+
+      - name: Measure how fast mention prices react
+        run: python3 mentions.py
+
+      - name: Save to the mentions branch
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp mentions.json mentions.html /tmp/out/
+          cd /tmp/out && git init -q -b mentions && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
+            commit -qm "mentions $(date -u +%Y-%m-%dT%H:%MZ)" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" mentions

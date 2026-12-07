@@ -55,6 +55,8 @@ jobs:
               git show origin/nbamodel:nbamodel.html > /tmp/nbamodel.tmp 2>/dev/null && [ -s /tmp/nbamodel.tmp ] && mv /tmp/nbamodel.tmp /tmp/out/nbamodel.html || true
             git fetch -q --depth=1 origin tennis 2>/dev/null &&
               git show origin/tennis:tennis.html > /tmp/tennis.tmp 2>/dev/null && [ -s /tmp/tennis.tmp ] && mv /tmp/tennis.tmp /tmp/out/tennis.html || true
+            git fetch -q --depth=1 origin mentions 2>/dev/null &&
+              git show origin/mentions:mentions.html > /tmp/mentions.tmp 2>/dev/null && [ -s /tmp/mentions.tmp ] && mv /tmp/mentions.tmp /tmp/out/mentions.html || true
             git fetch -q --depth=1 origin fastbot 2>/dev/null &&
               git show origin/fastbot:fastbot.html > /tmp/fastbot.tmp 2>/dev/null && [ -s /tmp/fastbot.tmp ] && mv /tmp/fastbot.tmp /tmp/out/fastbot.html || true
             git fetch -q --depth=1 origin gridbot 2>/dev/null &&
