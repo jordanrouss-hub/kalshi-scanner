@@ -80,7 +80,7 @@ class Kalshi:
         return d.get("orders") or [] if code == 200 else []
 
     # ---- orders
-    def buy(self, ticker, side, count, price, post_only=True, tag="live"):
+    def buy(self, ticker, side, count, price, post_only=True, tag="live", tif="good_till_canceled"):
         """Limit buy `count` contracts of `side` ('yes'/'no') at `price` dollars. Enforces LIMITS."""
         price_c = int(round(price * 100))
         if not (1 <= price_c <= 99):
@@ -92,9 +92,11 @@ class Kalshi:
         # V2 orders are quoted on the YES leg: buying YES is a bid at p, buying NO at p is an ask on YES at 1-p
         yes_c = price_c if side == "yes" else 100 - price_c
         body = {"ticker": ticker, "side": "bid" if side == "yes" else "ask", "count": f"{int(count)}.00",
-                "price": f"{yes_c / 100:.4f}", "time_in_force": "good_till_canceled",
-                "self_trade_prevention_type": "maker", "post_only": bool(post_only),
+                "price": f"{yes_c / 100:.4f}", "time_in_force": tif,
+                "self_trade_prevention_type": "maker",
                 "client_order_id": f"{tag}-{uuid.uuid4().hex[:16]}"}
+        if post_only:
+            body["post_only"] = True
         return self.req("POST", "/portfolio/events/orders", body=body)
 
     def move(self, dollars, src, dst):
@@ -173,8 +175,18 @@ def connection_test():
     return out
 
 
+def fund_crypto(dollars):
+    """One-off: move cash from the main shard to the crypto shard (2)."""
+    kc = Kalshi()
+    code, d = kc.move(dollars, 0, 2)
+    return dict(ts=datetime.now(timezone.utc).isoformat(), http=code, ok=code == 200,
+                error=(d or {}).get("error"))
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "test":
         res = connection_test()
         json.dump(res, open("live_test.json", "w"), indent=1)
         print(json.dumps(res, indent=1))
+    elif len(sys.argv) > 2 and sys.argv[1] == "fund":
+        json.dump(fund_crypto(float(sys.argv[2])), open("live_test.json", "w"))

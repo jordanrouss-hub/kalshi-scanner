@@ -1,0 +1,29 @@
+name: Live fund crypto shard
+
+on:
+  workflow_dispatch:
+    inputs:
+      dollars:
+        description: "Dollars to move to the crypto shard"
+        required: true
+        default: "38"
+
+permissions:
+  contents: write
+
+jobs:
+  fund:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet cryptography
+      - env:
+          KALSHI_KEY_ID: ${{ secrets.KALSHI_KEY_ID }}
+          KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
+        run: python3 live.py fund "${{ inputs.dollars }}" > /dev/null 2>&1 || true
+      - run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp live_test.json /tmp/out/ 2>/dev/null || echo '{"ok": false}' > /tmp/out/live_test.json
+          cd /tmp/out && git init -q -b live && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com commit -qm "fund" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" live

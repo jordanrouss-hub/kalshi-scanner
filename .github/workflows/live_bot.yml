@@ -1,0 +1,36 @@
+name: Live bot
+
+on:
+  schedule:
+    - cron: "3 * * * *"      # hourly start; each run loops about 55 minutes
+  push:
+    branches: [main]
+    paths: [live_bot.py, live.py, .github/workflows/live_bot.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: kalshi-live
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: write
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet cryptography
+      - name: Run (mode from live_mode.txt, re-read every minute)
+        env:
+          KALSHI_KEY_ID: ${{ secrets.KALSHI_KEY_ID }}
+          KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
+        run: python3 live_bot.py 54 > /dev/null 2>&1 || true
+      - name: Save run status
+        if: always()
+        run: |
+          rm -rf /tmp/out && mkdir -p /tmp/out && (cp live_status.json /tmp/out/ 2>/dev/null || echo '{"crashed": true}' > /tmp/out/live_status.json)
+          cd /tmp/out && git init -q -b livestatus && git add . &&
+          git -c user.name=scanner -c user.email=scanner@users.noreply.github.com commit -qm "status" &&
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" livestatus
