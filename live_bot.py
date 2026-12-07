@@ -203,6 +203,7 @@ def lip(kc, live_on, orders, pos, fills):
                 if live_on:
                     kc.cancel(o["order_id"])
     STATUS["lip"] = dict(markets=len(keep), placed=placed, cancelled=cancelled)
+    STATUS["lip_markets"] = sorted(keep)
 
 
 def run_once():
