@@ -116,8 +116,7 @@ def btc(kc, live_on, pos, fills):
         return
     STATUS["btc"] = "would buy" if not live_on else "bought"
     if live_on:
-        code, r = kc.buy(m["ticker"], side, qty, price, post_only=False, tag="btc", tif="immediate_or_cancel")
-        STATUS["btc_http"] = code
+        health(*kc.buy(m["ticker"], side, qty, price, post_only=False, tag="btc", tif="immediate_or_cancel"))
 
 
 # ---------------------------------------------------------------- 2. liquidity rewards
@@ -219,7 +218,7 @@ def lip(kc, live_on, orders, pos, fills):
             if qty >= 1:
                 placed += 1
                 if live_on:
-                    kc.buy(t, side, qty, price, post_only=True, tag="lip")
+                    health(*kc.buy(t, side, qty, price, post_only=True, tag="lip"))
     for t, os_ in mine.items():                        # markets we no longer want
         if t not in keep:
             for o in os_:
@@ -228,6 +227,15 @@ def lip(kc, live_on, orders, pos, fills):
                     kc.cancel(o["order_id"])
     STATUS["lip"] = dict(markets=len(keep), placed=placed, cancelled=cancelled)
     STATUS["lip_markets"] = sorted(keep)
+
+
+def health(code, r):
+    """Order health only (did Kalshi accept it, and if not why): no tickers, prices or amounts."""
+    if code in (200, 201):
+        STATUS["accepted"] = STATUS.get("accepted", 0) + 1
+    else:
+        err = (r or {}).get("error")
+        STATUS.setdefault("rejected", []).append(err.get("code") if isinstance(err, dict) else str(code))
 
 
 def run_once():
@@ -258,7 +266,7 @@ def main():
     while True:
         run_once()
         # dry runs may publish what they would do; live runs publish only that they ran
-        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode")}
+        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected")}
         out["errors"] = [x for x in STATUS if x.endswith("_error")]
         json.dump(out, open("live_status.json", "w"))
         if time.time() >= end:
