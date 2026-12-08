@@ -25,7 +25,7 @@ jobs:
       - name: Load earlier results
         run: |
           if git fetch --depth=1 origin markouts 2>/dev/null; then
-            git show origin/markouts:markouts.json > markouts.json 2>/dev/null || rm -f markouts.json
+            (git show origin/markouts:markouts.json.gz > markouts.json.gz 2>/dev/null && [ -s markouts.json.gz ]) || { rm -f markouts.json.gz; git show origin/markouts:markouts.json > markouts.json 2>/dev/null || rm -f markouts.json; }
           fi
 
       - name: Measure where prices go after each trade
@@ -33,7 +33,7 @@ jobs:
 
       - name: Save to the markouts branch
         run: |
-          rm -rf /tmp/out && mkdir -p /tmp/out && cp markouts.json markouts.html /tmp/out/
+          rm -rf /tmp/out && mkdir -p /tmp/out && cp markouts.json.gz markouts.html /tmp/out/
           cd /tmp/out && git init -q -b markouts && git add . &&
           git -c user.name=scanner -c user.email=scanner@users.noreply.github.com \
             commit -qm "markouts $(date -u +%Y-%m-%dT%H:%MZ)" &&

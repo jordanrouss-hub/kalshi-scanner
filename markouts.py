@@ -187,12 +187,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--max", type=int, default=1500)
-    ap.add_argument("--data", default="markouts.json")
+    ap.add_argument("--data", default="markouts.json.gz")
     ap.add_argument("--out", default="markouts.html")
     a = ap.parse_args()
-    existing = json.load(open(a.data)) if os.path.exists(a.data) else []
+    import gzip
+    if os.path.exists(a.data):
+        existing = json.load(gzip.open(a.data, "rt"))
+    elif os.path.exists("markouts.json"):            # older uncompressed save
+        existing = json.load(open("markouts.json"))
+    else:
+        existing = []
     data = collect(a.days, a.max, existing)
-    with open(a.data, "w") as fh:
+    with gzip.open(a.data, "wt") as fh:              # compressed: the raw file outgrew GitHub's 100 MB limit
         json.dump(data, fh)
     with open(a.out, "w") as fh:
         fh.write(render(data))
