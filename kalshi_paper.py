@@ -267,8 +267,10 @@ def has_open(db, strategy, key):
 
 # Tested on large samples and clearly losing (Dec 4-6): no longer placing new paper trades.
 # Their results stay on the dashboard.
-DISABLED = {"news_follow", "news_fade", "thin", "thin_follow", "whale", "fade_fav", "fade_fav_mkts",
-            "longshot", "back_fav"}
+DISABLED = {"news_follow","news_fade","thin","thin_follow","whale","fade_fav","fade_fav_mkts","longshot","back_fav",
+            # Dec 8 cull: lost money on enough trades to call it
+            "book_imb","mm","weather_ens","weather","weather_now","calib_edge","game_model","families",
+            "virtual_elo","late_fav","vs_books"}
 
 
 def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
