@@ -218,7 +218,13 @@ def period_over(ticker):
     already happened and someone may know the answer before it's published. Those markets are the worst
     place to rest orders."""
     import re
+    import calendar
     for part in ticker.split("-")[1:]:
+        mm = re.fullmatch(r"(\d{2})([A-Z]{3})", part)        # month-only code like 26NOV: over once that month ends
+        if mm and mm.group(2) in MONTHS:
+            y, mo = 2000 + int(mm.group(1)), MONTHS[mm.group(2)]
+            last = datetime(y, mo, calendar.monthrange(y, mo)[1], tzinfo=timezone.utc)
+            return last.date() < datetime.now(timezone.utc).date()
         m = re.match(r"(\d{2})([A-Z]{3})(\d{2})", part)
         if m and m.group(2) in MONTHS:
             try:
