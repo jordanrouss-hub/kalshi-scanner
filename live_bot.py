@@ -131,9 +131,12 @@ def btc(kc, live_on, pos, fills):
         STATUS["btc"] = "no spot"
         return
     spot, vol = state
-    d = k.GET("/markets", {"series_ticker": BTC["series"], "status": "open", "limit": 1000})
     now = datetime.now(timezone.utc)
-    best = None
+    # only the markets closing inside our window: an unfiltered list of 1,000 can be all future hours
+    d = k.GET("/markets", {"series_ticker": BTC["series"], "status": "open", "limit": 1000,
+                           "min_close_ts": int(now.timestamp()) + 60 * BTC["min_mins"],
+                           "max_close_ts": int(now.timestamp()) + 60 * BTC["max_mins"]})
+    best, seen, top = None, 0, -1.0
     for raw in d.get("markets") or []:
         m = k.norm(raw, {"event_ticker": raw.get("event_ticker", ""), "title": raw.get("title", "")})
         mins = k.days_until(m["close"], now) * 1440
@@ -153,8 +156,11 @@ def btc(kc, live_on, pos, fills):
                 continue
             p_win = fair if side == "yes" else 1 - fair
             edge = p_win - price - 0.07 * price * (1 - price)
+            seen += 1
+            top = max(top, edge)
             if edge >= BTC["min_edge"] and (best is None or edge > best[0]):
                 best = (edge, m, side, price)
+    STATUS["btc_scan"] = dict(markets=len(d.get("markets") or []), priced=seen, best_edge=round(top, 3))
     if not best:
         STATUS["btc"] = "no edge"
         return
@@ -368,7 +374,7 @@ def main():
     while True:
         run_once()
         # dry runs may publish what they would do; live runs publish only that they ran
-        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected", "btc", "btc_note")}
+        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected", "btc", "btc_note", "btc_scan")}
         out["errors"] = [x for x in STATUS if x.endswith("_error")]
         json.dump(out, open("live_status.json", "w"))
         if time.time() >= end:
