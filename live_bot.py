@@ -283,7 +283,7 @@ def main():
     while True:
         run_once()
         # dry runs may publish what they would do; live runs publish only that they ran
-        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected")}
+        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected", "btc")}
         out["errors"] = [x for x in STATUS if x.endswith("_error")]
         json.dump(out, open("live_status.json", "w"))
         if time.time() >= end:
