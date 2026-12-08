@@ -81,20 +81,40 @@ def fill_cost(x):
     return n * px(side)
 
 
+def _dollars(x, name):
+    v = x.get(f"{name}_dollars")
+    if v not in (None, ""):
+        return k.num(v)
+    v = x.get(name)
+    return None if v in (None, "") else k.num(v) / 100
+
+
 def btc_net_today(kc, fills):
-    """Today's Bitcoin cash flow: payouts settled today minus what today's buys cost. Open positions
-    count as spent, so this is the cautious number. None if Kalshi's answer can't be read."""
+    """Today's Bitcoin result from Kalshi's own settlement records (payout minus what those contracts
+    cost), minus the cost of Bitcoin positions still open. Returns None, so nothing is stopped, whenever
+    a field it needs is missing: a misread must never halt trading."""
     try:
-        spent = sum(fill_cost(x) for x in fills if str(x.get("ticker", "")).startswith(BTC["series"]))
         code, d = kc.req("GET", "/portfolio/settlements", {"min_ts": today_start(), "limit": 200})
         if code != 200:
             return None
-        got = 0.0
+        net = 0.0
         for x in d.get("settlements") or []:
+            if not str(x.get("ticker", "")).startswith(BTC["series"]):
+                continue
+            rev = _dollars(x, "revenue")
+            cost = sum(c for c in (_dollars(x, "yes_total_cost"), _dollars(x, "no_total_cost")) if c is not None)
+            if rev is None or cost == 0:
+                STATUS["btc_note"] = "settlement fields not read"
+                return None
+            net += rev - cost
+        code, p = kc.req("GET", "/portfolio/positions", {"limit": 200, "count_filter": "position"})
+        for x in (p.get("market_positions") or []) if code == 200 else []:
             if str(x.get("ticker", "")).startswith(BTC["series"]):
-                v = x.get("revenue_dollars")
-                got += k.num(v) if v not in (None, "") else k.num(x.get("revenue")) / 100
-        return got - spent
+                ex = _dollars(x, "market_exposure")
+                if ex is None:
+                    return None
+                net -= ex
+        return net
     except Exception:  # noqa: BLE001
         return None
 
@@ -327,7 +347,7 @@ def main():
     while True:
         run_once()
         # dry runs may publish what they would do; live runs publish only that they ran
-        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected", "btc")}
+        out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected", "btc", "btc_note")}
         out["errors"] = [x for x in STATUS if x.endswith("_error")]
         json.dump(out, open("live_status.json", "w"))
         if time.time() >= end:
