@@ -26,7 +26,7 @@ import live
 
 BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=10**6, max_per_hour=10**6, min_mins=10, max_mins=55,
            day_loss_stop=24.0)
-LIPL = dict(markets=5, side_dollars=5.0, min_price=0.08, max_price=0.92, max_vol24=3000)
+LIPL = dict(markets=2, side_dollars=14.0, evaluate=30, min_price=0.08, max_price=0.92, max_vol24=3000)
 SKIP = ("TRUTH", "TRUMP", "MENTION", "SAY", "TWEET", "POST", "ELON", "MUSK", "GAME", "MATCH", "SPREAD",
         "TOTAL", "BTC", "ETH", "SOL", "XRP", "DOGE", "INX", "NASDAQ", "WEATHER", "HIGH", "LOW", "TEMP")
 STATUS = {}
@@ -248,30 +248,51 @@ def lip(kc, live_on, orders, pos, fills):
         days = max((en - st).total_seconds(), 1) / 86400
         cands.append((k.num(pr.get("period_reward")) / 10000 / days, t, pr))
     cands.sort(reverse=True)
-    keep, placed, cancelled, events_used = set(), 0, 0, set()
-    for per_day, t, pr in cands:
-        if len(keep) >= LIPL["markets"]:
-            break
+    # score the top pools by what OUR order would actually earn there: pool per day x our share of it
+    scored, events_used = [], set()
+    for per_day, t, pr in cands[:LIPL["evaluate"]]:
         if t in filled:                                # filled before: hold to settlement, stop quoting
-            continue
-        ev = t.rsplit("-", 1)[0]
-        if ev in events_used:                          # one market per event: spread the risk
             continue
         try:
             mk = (k.GET(f"/markets/{t}").get("market") or {})
-            ob = k.GET(f"/markets/{t}/orderbook", {"depth": 10}).get("orderbook_fp") or {}
-        except Exception:
+            ob = k.GET(f"/markets/{t}/orderbook", {"depth": 30}).get("orderbook_fp") or {}
+        except Exception:  # noqa: BLE001
             continue
         if k.num(mk.get("volume_24h_fp")) > LIPL["max_vol24"]:
             continue
-        yes = [(k.num(p), k.num(q)) for p, q in ob.get("yes_dollars") or []]
-        no = [(k.num(p), k.num(q)) for p, q in ob.get("no_dollars") or []]
+        mine_q = {}
+        for o in mine.get(t, []):                      # take our own resting orders out of the book
+            sd, pz = order_bid(o)
+            mine_q[(sd, round(pz, 2))] = mine_q.get((sd, round(pz, 2)), 0) + k.num(
+                o.get("remaining_count_fp") or o.get("remaining_count"))
+        def levels(side, rows):
+            out = []
+            for pz, q in rows or []:
+                pz, q = k.num(pz), k.num(q) - mine_q.get((side, round(k.num(pz), 2)), 0)
+                if q > 0:
+                    out.append((pz, q))
+            return out
+        yes, no = levels("yes", ob.get("yes_dollars")), levels("no", ob.get("no_dollars"))
         if not yes or not no:
             continue
         yb, nb = max(p for p, _ in yes), max(p for p, _ in no)
         if not (LIPL["min_price"] <= yb <= LIPL["max_price"] and LIPL["min_price"] <= nb <= LIPL["max_price"]):
             continue
         if yb + nb >= 1:
+            continue
+        target = k.num(pr.get("target_size_fp") or pr.get("target_size")) or 1000
+        disc = k.num(pr.get("discount_factor_bps")) / 10000 or 0.5
+        qy, qn = int(LIPL["side_dollars"] // yb), int(LIPL["side_dollars"] // nb)
+        share = (models.side_score(yes, yb, qy, target, disc) + models.side_score(no, nb, qn, target, disc)) / 2
+        value = per_day * share * (1.3 if t in mine else 1.0)   # small bonus to stay put and avoid churning
+        scored.append((value, t, yb, nb))
+    scored.sort(reverse=True)
+    keep, placed, cancelled = set(), 0, 0
+    for value, t, yb, nb in scored:
+        if len(keep) >= LIPL["markets"]:
+            break
+        ev = t.rsplit("-", 1)[0]
+        if ev in events_used:                          # one market per event: spread the risk
             continue
         keep.add(t)
         events_used.add(ev)
@@ -299,7 +320,8 @@ def lip(kc, live_on, orders, pos, fills):
                 cancelled += 1
                 if live_on:
                     kc.cancel(o["order_id"])
-    STATUS["lip"] = dict(markets=len(keep), placed=placed, cancelled=cancelled)
+    STATUS["lip"] = dict(markets=len(keep), placed=placed, cancelled=cancelled,
+                         est_per_day=round(sum(v for v, t, *_ in scored if t in keep), 2))
     STATUS["lip_markets"] = sorted(keep)
 
 
