@@ -133,9 +133,26 @@ def btc(kc, live_on, pos, fills):
     spot, vol = state
     now = datetime.now(timezone.utc)
     # only the markets closing inside our window: an unfiltered list of 1,000 can be all future hours
-    d = k.GET("/markets", {"series_ticker": BTC["series"], "status": "open", "limit": 1000,
-                           "min_close_ts": int(now.timestamp()) + 60 * BTC["min_mins"],
-                           "max_close_ts": int(now.timestamp()) + 60 * BTC["max_mins"]})
+    lo_ts, hi_ts = now.timestamp() + 60 * BTC["min_mins"], now.timestamp() + 60 * BTC["max_mins"]
+    mk = []
+    d = k.GET("/markets", {"series_ticker": BTC["series"], "limit": 1000,
+                           "min_close_ts": int(lo_ts), "max_close_ts": int(hi_ts)})
+    mk = [x for x in d.get("markets") or [] if x.get("status") in ("active", "open")]
+    if not mk:                                         # fall back: page through every open market ourselves
+        cursor = ""
+        for _ in range(15):
+            p_ = {"series_ticker": BTC["series"], "status": "open", "limit": 1000}
+            if cursor:
+                p_["cursor"] = cursor
+            d = k.GET("/markets", p_)
+            for x in d.get("markets") or []:
+                c = k.parse_ts(x.get("close_time") or "")
+                if c and lo_ts <= c.timestamp() <= hi_ts:
+                    mk.append(x)
+            cursor = d.get("cursor") or ""
+            if not cursor:
+                break
+    d = {"markets": mk}
     best, seen, top = None, 0, -1.0
     for raw in d.get("markets") or []:
         m = k.norm(raw, {"event_ticker": raw.get("event_ticker", ""), "title": raw.get("title", "")})
