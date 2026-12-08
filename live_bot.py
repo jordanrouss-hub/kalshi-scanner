@@ -24,7 +24,7 @@ import kalshi_paper as k
 import models
 import live
 
-BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=60, max_per_hour=4, min_mins=10, max_mins=55,
+BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=10**6, max_per_hour=10**6, min_mins=10, max_mins=55,
            day_loss_stop=24.0)
 LIPL = dict(markets=5, side_dollars=5.0, min_price=0.08, max_price=0.92, max_vol24=3000)
 SKIP = ("TRUTH", "TRUMP", "MENTION", "SAY", "TWEET", "POST", "ELON", "MUSK", "GAME", "MATCH", "SPREAD",
@@ -90,8 +90,8 @@ def _dollars(x, name):
 
 
 def btc_net_today(kc, fills):
-    """Today's Bitcoin result from Kalshi's own settlement records (payout minus what those contracts
-    cost), minus the cost of Bitcoin positions still open. Returns None, so nothing is stopped, whenever
+    """Today's actual Bitcoin result from Kalshi's own settlement records (payout minus what those
+    contracts cost). Open positions don't count until they settle. Returns None, so nothing is stopped, whenever
     a field it needs is missing: a misread must never halt trading."""
     try:
         code, d = kc.req("GET", "/portfolio/settlements", {"min_ts": today_start(), "limit": 200})
@@ -107,14 +107,7 @@ def btc_net_today(kc, fills):
                 STATUS["btc_note"] = "settlement fields not read"
                 return None
             net += rev - cost
-        code, p = kc.req("GET", "/portfolio/positions", {"limit": 200, "count_filter": "position"})
-        for x in (p.get("market_positions") or []) if code == 200 else []:
-            if str(x.get("ticker", "")).startswith(BTC["series"]):
-                ex = _dollars(x, "market_exposure")
-                if ex is None:
-                    return None
-                net -= ex
-        return net
+        return net                                    # settled results only (Jordan: actual losses)
     except Exception:  # noqa: BLE001
         return None
 
