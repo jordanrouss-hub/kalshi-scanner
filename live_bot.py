@@ -139,6 +139,23 @@ MONTHS = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", 
                                       "DEC"), 1)}
 
 
+# Kalshi blocks these categories for the state the bot's server sits in, so never quote them
+BLOCKED_CATS = {"sports", "elections", "politics", "culture", "tech and science", "science and technology", "mentions",
+                "entertainment", "social"}
+_cats = {}
+
+
+def restricted(ticker):
+    series = ticker.split("-")[0]
+    if series not in _cats:
+        try:
+            _cats[series] = ((k.GET(f"/series/{series}").get("series") or {}).get("category") or "").lower()
+        except Exception:  # noqa: BLE001
+            _cats[series] = "unknown"
+    c = _cats[series]
+    return c == "unknown" or any(b in c for b in BLOCKED_CATS)
+
+
 def period_over(ticker):
     """True when the ticker's date code (e.g. 26DEC06) is today or earlier: the thing being measured has
     already happened and someone may know the answer before it's published. Those markets are the worst
@@ -168,7 +185,7 @@ def lip(kc, live_on, orders, pos, fills):
     cands = []
     for pr in progs:
         t = pr.get("market_ticker") or ""
-        if any(w in t.upper() for w in SKIP) or period_over(t):
+        if any(w in t.upper() for w in SKIP) or period_over(t) or restricted(t):
             continue
         st, en = k.parse_ts(pr.get("start_date")), k.parse_ts(pr.get("end_date"))
         days = max((en - st).total_seconds(), 1) / 86400
