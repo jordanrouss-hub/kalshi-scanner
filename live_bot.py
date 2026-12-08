@@ -24,7 +24,7 @@ import kalshi_paper as k
 import models
 import live
 
-BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=4.0, max_trades_day=6, min_mins=10, max_mins=55)
+BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=20, max_per_hour=2, min_mins=10, max_mins=55)
 LIPL = dict(markets=5, side_dollars=5.0, min_price=0.08, max_price=0.92, max_vol24=3000)
 SKIP = ("TRUTH", "TRUMP", "MENTION", "SAY", "TWEET", "POST", "ELON", "MUSK", "GAME", "MATCH", "SPREAD",
         "TOTAL", "BTC", "ETH", "SOL", "XRP", "DOGE", "INX", "NASDAQ", "WEATHER", "HIGH", "LOW", "TEMP")
@@ -71,6 +71,11 @@ def btc(kc, live_on, pos, fills):
     if trades_today >= BTC["max_trades_day"]:
         STATUS["btc"] = "daily cap reached"
         return
+    per_event = {}
+    for x in fills:
+        t = str(x.get("ticker", ""))
+        if t.startswith(BTC["series"]) and x.get("action") == "buy":
+            per_event[t.rsplit("-", 1)[0]] = per_event.get(t.rsplit("-", 1)[0], 0) + 1
     state = models.coin_state("BTC")
     if not state:
         STATUS["btc"] = "no spot"
@@ -83,6 +88,8 @@ def btc(kc, live_on, pos, fills):
         m = k.norm(raw, {"event_ticker": raw.get("event_ticker", ""), "title": raw.get("title", "")})
         mins = k.days_until(m["close"], now) * 1440
         if not BTC["min_mins"] <= mins <= BTC["max_mins"] or m["ticker"] in pos:
+            continue
+        if per_event.get(m["ticker"].rsplit("-", 1)[0], 0) >= BTC["max_per_hour"]:   # same hour = same bet
             continue
         lo, st = m["floor"], m["strike_type"]
         if st not in ("greater", "greater_or_equal") or not lo:
