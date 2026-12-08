@@ -25,7 +25,7 @@ import models
 import live
 
 BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=60, max_per_hour=4, min_mins=10, max_mins=55,
-           day_loss_stop=15.0)
+           day_loss_stop=24.0)
 LIPL = dict(markets=5, side_dollars=5.0, min_price=0.08, max_price=0.92, max_vol24=3000)
 SKIP = ("TRUTH", "TRUMP", "MENTION", "SAY", "TWEET", "POST", "ELON", "MUSK", "GAME", "MATCH", "SPREAD",
         "TOTAL", "BTC", "ETH", "SOL", "XRP", "DOGE", "INX", "NASDAQ", "WEATHER", "HIGH", "LOW", "TEMP")
