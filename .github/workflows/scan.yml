@@ -6,7 +6,7 @@ on:
   workflow_dispatch:      # "Run workflow" button: replaces the running job right away
   push:                   # new code: replace the running job so changes apply within minutes
     branches: [main]
-    paths: ["*.py", ".github/workflows/scan.yml"]
+    paths: [kalshi_paper.py, models.py, dashboard.py, .github/workflows/scan.yml]   # not the live bot or studies
 
 concurrency:
   group: kalshi-scan
@@ -28,7 +28,12 @@ jobs:
       - name: Load saved results and the latest calibration study
         run: |
           if git fetch --depth=1 origin data 2>/dev/null; then
-            git show origin/data:$DB > $DB 2>/dev/null || rm -f $DB
+            # the database is saved compressed (raw it passed GitHub's 100 MB file limit)
+            if git show origin/data:$DB.gz > $DB.gz 2>/dev/null && [ -s $DB.gz ]; then
+              gunzip -f $DB.gz
+            else
+              rm -f $DB.gz; git show origin/data:$DB > $DB 2>/dev/null || rm -f $DB
+            fi
           else
             echo "First run, starting fresh"
           fi
@@ -41,7 +46,7 @@ jobs:
             python3 kalshi_paper.py report --db $DB --out REPORT.md > /dev/null
             python3 kalshi_paper.py dashboard --db $DB --out index.html
             rm -rf /tmp/out && mkdir -p /tmp/out
-            cp $DB REPORT.md index.html /tmp/out/ && touch /tmp/out/.nojekyll
+            cp REPORT.md index.html /tmp/out/ && gzip -c $DB > /tmp/out/$DB.gz && touch /tmp/out/.nojekyll
             # include the latest calibration study page on the site
             git fetch -q --depth=1 origin calibration 2>/dev/null &&
               git show origin/calibration:calibration.html > /tmp/calibration.tmp 2>/dev/null && [ -s /tmp/calibration.tmp ] && mv /tmp/calibration.tmp /tmp/out/calibration.html || true
