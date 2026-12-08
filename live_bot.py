@@ -24,7 +24,8 @@ import kalshi_paper as k
 import models
 import live
 
-BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=20, max_per_hour=4, min_mins=10, max_mins=55)
+BTC = dict(series="KXBTCD", min_edge=0.08, max_cost=2.0, max_trades_day=60, max_per_hour=4, min_mins=10, max_mins=55,
+           day_loss_stop=15.0)
 LIPL = dict(markets=5, side_dollars=5.0, min_price=0.08, max_price=0.92, max_vol24=3000)
 SKIP = ("TRUTH", "TRUMP", "MENTION", "SAY", "TWEET", "POST", "ELON", "MUSK", "GAME", "MATCH", "SPREAD",
         "TOTAL", "BTC", "ETH", "SOL", "XRP", "DOGE", "INX", "NASDAQ", "WEATHER", "HIGH", "LOW", "TEMP")
@@ -65,9 +66,45 @@ def account(kc):
 
 # ---------------------------------------------------------------- 1. hourly bitcoin
 
+def fill_cost(x):
+    """Dollars paid for one fill (a NO buy may be reported as a YES sell at 1 - price)."""
+    def px(side):
+        v = x.get(f"{side}_price_dollars")
+        return k.num(v) if v not in (None, "") else k.num(x.get(f"{side}_price")) / 100
+    n = k.num(x.get("count_fp") or x.get("count"))
+    side, action = x.get("side"), x.get("action", "buy")
+    if side in ("bid", "ask"):
+        p = k.num(x.get("price") or x.get("yes_price_dollars"))
+        return n * (p if side == "bid" else 1 - p)
+    if action == "sell":
+        return n * (1 - px(side))
+    return n * px(side)
+
+
+def btc_net_today(kc, fills):
+    """Today's Bitcoin cash flow: payouts settled today minus what today's buys cost. Open positions
+    count as spent, so this is the cautious number. None if Kalshi's answer can't be read."""
+    try:
+        spent = sum(fill_cost(x) for x in fills if str(x.get("ticker", "")).startswith(BTC["series"]))
+        code, d = kc.req("GET", "/portfolio/settlements", {"min_ts": today_start(), "limit": 200})
+        if code != 200:
+            return None
+        got = 0.0
+        for x in d.get("settlements") or []:
+            if str(x.get("ticker", "")).startswith(BTC["series"]):
+                v = x.get("revenue_dollars")
+                got += k.num(v) if v not in (None, "") else k.num(x.get("revenue")) / 100
+        return got - spent
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def btc(kc, live_on, pos, fills):
-    trades_today = sum(1 for x in fills if str(x.get("ticker", "")).startswith(BTC["series"])
-                       and x.get("action") == "buy")
+    trades_today = sum(1 for x in fills if str(x.get("ticker", "")).startswith(BTC["series"]))
+    net = btc_net_today(kc, fills)
+    if net is not None and net <= -BTC["day_loss_stop"]:
+        STATUS["btc"] = "daily loss stop"
+        return
     if trades_today >= BTC["max_trades_day"]:
         STATUS["btc"] = "daily cap reached"
         return
