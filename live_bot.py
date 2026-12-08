@@ -30,6 +30,7 @@ LIPL = dict(markets=2, side_dollars=14.0, evaluate=30, min_price=0.08, max_price
 SKIP = ("TRUTH", "TRUMP", "MENTION", "SAY", "TWEET", "POST", "ELON", "MUSK", "GAME", "MATCH", "SPREAD",
         "TOTAL", "BTC", "ETH", "SOL", "XRP", "DOGE", "INX", "NASDAQ", "WEATHER", "HIGH", "LOW", "TEMP")
 STATUS = {}
+RUN = dict(btc_minutes=0, btc_minutes_with_markets=0, btc_best_edge=-1.0, btc_buys=0)   # whole-run totals
 
 
 def mode():
@@ -178,6 +179,9 @@ def btc(kc, live_on, pos, fills):
             if edge >= BTC["min_edge"] and (best is None or edge > best[0]):
                 best = (edge, m, side, price)
     STATUS["btc_scan"] = dict(markets=len(d.get("markets") or []), priced=seen, best_edge=round(top, 3))
+    RUN["btc_minutes"] += 1
+    RUN["btc_minutes_with_markets"] += bool(d.get("markets"))
+    RUN["btc_best_edge"] = round(max(RUN["btc_best_edge"], top), 3)
     if not best:
         STATUS["btc"] = "no edge"
         return
@@ -196,7 +200,9 @@ def btc(kc, live_on, pos, fills):
         return
     STATUS["btc"] = "would buy" if not live_on else "bought"
     if live_on:
-        health(*kc.buy(m["ticker"], side, qty, price, post_only=False, tag="btc", tif="immediate_or_cancel"))
+        code, r = kc.buy(m["ticker"], side, qty, price, post_only=False, tag="btc", tif="immediate_or_cancel")
+        health(code, r)
+        RUN["btc_buys"] += code in (200, 201)
 
 
 # ---------------------------------------------------------------- 2. liquidity rewards
@@ -393,6 +399,7 @@ def main():
         # dry runs may publish what they would do; live runs publish only that they ran
         out = dict(STATUS) if STATUS.get("mode") == "dry" else {x: STATUS.get(x) for x in ("ts", "mode", "accepted", "rejected", "btc", "btc_note", "btc_scan")}
         out["errors"] = [x for x in STATUS if x.endswith("_error")]
+        out["run"] = dict(RUN)
         json.dump(out, open("live_status.json", "w"))
         if time.time() >= end:
             break
