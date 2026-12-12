@@ -1,0 +1,1 @@
+{"ts": "2026-12-12T16:17:10+00:00", "mode": "on", "accepted": null, "rejected": ["insufficient_balance", "0", "0", "insufficient_balance"], "btc": "edge gone on fresh quote", "btc_note": null, "btc_scan": {"markets": 188, "priced": 10, "best_edge": 0.108}, "errors": [], "run": {"btc_minutes": 50, "btc_minutes_with_markets": 37, "btc_best_edge": 0.108, "btc_buys": 0}}
