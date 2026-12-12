@@ -1,0 +1,31 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Fast crypto paper bot</title>
+<style>
+body { margin:0; font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:#1f2328; background:#f6f8fa; }
+main { max-width:900px; margin:0 auto; padding:20px 14px 60px; } h1 { font-size:22px; margin:0 0 4px; }
+h2 { font-size:17px; margin:24px 0 8px; } .muted { color:#656d76; font-size:12px; } a { color:#0969da; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0; }
+.card { background:#fff; border:1px solid #d8dee4; border-radius:10px; padding:12px; } .v { font-size:22px; font-weight:600; }
+.scroll { overflow-x:auto; background:#fff; border:1px solid #d8dee4; border-radius:10px; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+th, td { text-align:left; padding:7px 10px; border-bottom:1px solid #d8dee4; white-space:nowrap; }
+th { font-size:12px; color:#656d76; background:#fafbfc; } tr:last-child td { border-bottom:0; }
+.pos { color:#1a7f37; font-weight:600; } .neg { color:#cf222e; }
+</style></head><body><main>
+<h1>Fast crypto paper bot</h1>
+<div class="muted">Hourly BTC/ETH/SOL/XRP contracts, last 10 minutes before each deadline, prices checked every 2 seconds.
+Updated Dec 12, 17:07 UTC. <a href="./">Back to portfolio</a></div>
+<div class="cards">
+<div class="card"><div class="muted">P&amp;L (settled)</div><div class="v pos">$+74.49</div>
+<div class="muted">ROI +1.8%</div></div>
+<div class="card"><div class="muted">Trades</div><div class="v">1816</div><div class="muted">1816 settled, 426 won</div></div>
+<div class="card"><div class="muted">Deadlines watched</div><div class="v">556</div></div>
+<div class="card"><div class="muted">Kalshi price fetch</div><div class="v">0.09s</div><div class="muted">median quote age at decision</div></div>
+</div>
+<p>Each trade paper-buys 10 contracts at Kalshi's real ask, fetched seconds before the decision, only when the model's fair
+price beats it by 3&cent;+ after fees. A live bot would also need its order to arrive before the price moves, so treat
+small edges with caution.</p>
+<h2>By time before the deadline</h2><div class='scroll'><table><tr><th>Group</th><th>Trades</th><th>Won</th><th>P&amp;L</th><th>ROI</th><th>Model said vs actual</th></tr><tr><td>a: last 60 seconds</td><td>1</td><td>0</td><td class="neg">$-0.11</td><td>-100.0%</td><td>8% vs won 0%</td></tr><tr><td>b: 1-3 minutes</td><td>6</td><td>1</td><td class="pos">$+0.81</td><td>+8.8%</td><td>10% vs won 17%</td></tr><tr><td>c: 3-10 minutes</td><td>1809</td><td>425</td><td class="pos">$+73.79</td><td>+1.8%</td><td>49% vs won 23%</td></tr></table></div>
+<h2>By edge size</h2><div class='scroll'><table><tr><th>Group</th><th>Trades</th><th>Won</th><th>P&amp;L</th><th>ROI</th><th>Model said vs actual</th></tr><tr><td>a: 3-5c</td><td>1027</td><td>234</td><td class="neg">$-63.87</td><td>-2.7%</td><td>48% vs won 23%</td></tr><tr><td>b: 5-10c</td><td>591</td><td>146</td><td class="pos">$+60.31</td><td>+4.3%</td><td>50% vs won 25%</td></tr><tr><td>c: 10c+</td><td>198</td><td>46</td><td class="pos">$+78.05</td><td>+20.4%</td><td>47% vs won 23%</td></tr></table></div>
+<h2>By coin</h2><div class='scroll'><table><tr><th>Group</th><th>Trades</th><th>Won</th><th>P&amp;L</th><th>ROI</th><th>Model said vs actual</th></tr><tr><td>BTC</td><td>844</td><td>216</td><td class="pos">$+66.46</td><td>+3.2%</td><td>49% vs won 26%</td></tr><tr><td>ETH</td><td>487</td><td>101</td><td class="pos">$+65.92</td><td>+7.0%</td><td>48% vs won 21%</td></tr><tr><td>SOL</td><td>419</td><td>94</td><td class="neg">$-60.55</td><td>-6.1%</td><td>49% vs won 22%</td></tr><tr><td>XRP</td><td>66</td><td>15</td><td class="pos">$+2.66</td><td>+1.8%</td><td>52% vs won 23%</td></tr></table></div>
+</main></body></html>
