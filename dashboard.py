@@ -75,7 +75,18 @@ def lip_html(db):
         return ""
     fills_pnl, nfills, open_cost = db.execute(
         "SELECT COALESCE(SUM(CASE WHEN status='settled' THEN payout-cost END),0), COUNT(*),"
-        " COALESCE(SUM(CASE WHEN status='open' THEN cost END),0) FROM positions WHERE strategy='lip'").fetchone()
+        " COALESCE(SUM(CASE WHEN status='open' THEN cost END),0) FROM positions WHERE strategy IN ('lip','lip_safe')").fetchone()
+    # slow-market subset (45+ days out, no forecasts or data releases): its own rewards and fills
+    try:
+        s_earned = db.execute("SELECT COALESCE(SUM(earned),0) FROM lip_rewards WHERE safe=1").fetchone()[0]
+        s_fills, s_n, s_open = db.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status='settled' THEN payout-cost END),0), COUNT(*),"
+            " COALESCE(SUM(CASE WHEN status='open' THEN cost END),0) FROM positions WHERE strategy='lip_safe'").fetchone()
+    except Exception:
+        s_earned, s_fills, s_n, s_open = 0, 0, 0, 0
+    safe_line = (f'<p class="muted">Slow markets only (tracked since Dec 14): rewards {money(s_earned)}, '
+                 f'settled fills {money(s_fills, True)}, {s_n} filled, {money(s_open)} open, '
+                 f'net {money(s_earned + s_fills, True)}</p>')
     net = earned + fills_pnl
     return (f'<h2>Liquidity rewards test (paper)</h2><div class="cards">'
             f'<div class="card"><div class="l">Est. rewards earned</div><div class="v pos">{money(earned)}</div>'
@@ -85,7 +96,7 @@ def lip_html(db):
             f'<div class="card"><div class="l">Fills (settled)</div><div class="v {"pos" if fills_pnl >= 0 else "neg"}">'
             f'{money(fills_pnl, True)}</div><div class="muted">{nfills} filled, {money(open_cost)} still open</div></div>'
             f'<div class="card"><div class="l">Net so far</div><div class="v {"pos" if net >= 0 else "neg"}">'
-            f'{money(net, True)}</div><div class="muted">rewards + settled fills</div></div></div>')
+            f'{money(net, True)}</div><div class="muted">rewards + settled fills</div></div></div>' + safe_line)
 
 
 def build(db, out="index.html"):

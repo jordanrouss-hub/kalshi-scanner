@@ -1275,10 +1275,42 @@ def side_score(levels, mine_price, mine_qty, target, disc):
     return ours / total if total > 0 else 0.0
 
 
+LIP_RISKY_WORDS = ("SNOW", "RAIN", "TEMP", "HIGH", "LOW", "WEEKLY", "CPI", "RATE", "FED", "JOBS", "GDP", "PAYROLL",
+                   "UNEMP", "TRUTH", "TRUMP", "MENTION")
+_LIP_MONTHS = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV",
+                                          "DEC"), 1)}
+
+
+def lip_safe(ticker, close, t):
+    """'Slow' reward markets: resolve 45+ days out, measured period not over, and not driven by forecasts or
+    scheduled data releases (the kinds where our real fills lost: rate decisions, snow, weekly counts)."""
+    import calendar
+    if any(w in ticker.upper() for w in LIP_RISKY_WORDS):
+        return False
+    if k.days_until(close, t) < 45:
+        return False
+    for part in ticker.split("-")[1:]:
+        mm = re.fullmatch(r"(\d{2})([A-Z]{3})", part)
+        if mm and mm.group(2) in _LIP_MONTHS:
+            y, mo = 2000 + int(mm.group(1)), _LIP_MONTHS[mm.group(2)]
+            if datetime(y, mo, calendar.monthrange(y, mo)[1], tzinfo=timezone.utc) < t:
+                return False
+        m = re.match(r"(\d{2})([A-Z]{3})(\d{2})", part)
+        if m and m.group(2) in _LIP_MONTHS:
+            try:
+                if datetime(2000 + int(m.group(1)), _LIP_MONTHS[m.group(2)], int(m.group(3)), tzinfo=timezone.utc) <= t:
+                    return False
+            except ValueError:
+                pass
+    return True
+
+
 def scan_lip(db, markets, t):
     db.execute("CREATE TABLE IF NOT EXISTS lip_quotes(id INTEGER PRIMARY KEY, ticker TEXT, side TEXT, price REAL,"
                " qty INTEGER, placed REAL, status TEXT, name TEXT, close TEXT, category TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS lip_rewards(ts TEXT, ticker TEXT, share REAL, per_hour REAL, earned REAL)")
+    if "safe" not in [r[1] for r in db.execute("PRAGMA table_info(lip_rewards)")]:
+        db.execute("ALTER TABLE lip_rewards ADD COLUMN safe INTEGER")
     if not db.execute("SELECT 1 FROM meta WHERE k='lip_unit_fix'").fetchone():   # early runs assumed cents, API is centi-cents
         db.execute("UPDATE lip_rewards SET per_hour=per_hour/100, earned=earned/100")
         db.execute("INSERT OR REPLACE INTO meta VALUES('lip_unit_fix', '1')")
@@ -1308,7 +1340,7 @@ def scan_lip(db, markets, t):
                        if side == "bid" else
                        dict(ticker=tk, side="no", price=round(1 - price, 4), qty=int(filled_qty), close=close,
                             name=name, category=cat))
-                k.open_position(db, "lip", f"{tk}:lq{qid}", [leg], t,
+                k.open_position(db, "lip_safe" if lip_safe(tk, close, t) else "lip", f"{tk}:lq{qid}", [leg], t,
                                 f"rewards order {'bid' if side == 'bid' else 'ask'} filled at {price * 100:.0f}c",
                                 rate=k.CFG["maker_fee"])
             db.execute("UPDATE lip_quotes SET status=? WHERE id=?", ("filled" if filled_qty >= 1 else "expired", qid))
@@ -1340,8 +1372,9 @@ def scan_lip(db, markets, t):
         # YES and NO scored separately, snapshot worth 2.0 total, so our cut is the average side share
         share = (sy + sn) / 2
         per_hour = per_sec * 3600 * share
-        db.execute("INSERT INTO lip_rewards VALUES(?,?,?,?,?)",
-                   (t.isoformat(), m["ticker"], share, per_hour, per_hour * mins / 60))
+        db.execute("INSERT INTO lip_rewards(ts, ticker, share, per_hour, earned, safe) VALUES(?,?,?,?,?,?)",
+                   (t.isoformat(), m["ticker"], share, per_hour, per_hour * mins / 60,
+                    int(lip_safe(m["ticker"], m["close"], t))))
         for side, price in (("bid", ybest), ("ask", round(1 - nbest, 4))):
             db.execute("INSERT INTO lip_quotes(ticker, side, price, qty, placed, status, name, close, category)"
                        " VALUES(?,?,?,?,?,'resting',?,?,?)",
