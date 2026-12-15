@@ -724,6 +724,7 @@ LABELS = {
     "game_model": "18 Game markets disagree", "weather_ens": "19 Weather: ensemble forecast",
     "book_imb": "20 Order book imbalance", "late_fav": "21 Late favorites (lag study)",
     "mm": "22 Market maker (sports)", "lip": "23 Liquidity rewards: fills", "lip_safe": "23b Liquidity rewards: fills (slow markets)",
+    "fade_maker": "24 Long-shot fade with resting orders",
 }
 
 

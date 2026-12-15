@@ -1386,6 +1386,59 @@ def scan_lip(db, markets, t):
                (json.dumps({"ts": t.isoformat(), "programs": len(progs), "measured": done}),))
 
 
+FADE = dict(max_price=0.15, min_price=0.02, improve=0.01, qty=100, min_days=30, max_markets=60)
+
+
+def scan_fade_maker(db, markets, t):
+    """Take the other side of long shots with resting orders. Calibration over ~33k settled markets showed YES
+    prices under 15c run a few cents rich; buyers pay that plus the taker fee, a maker pays a quarter of the fee.
+    Each round: post a virtual NO bid 1c better than the best NO bid on long shots that resolve 30+ days out
+    (slow markets only), count fills with the same strict rules as the rewards test, hold fills to settlement."""
+    db.execute("CREATE TABLE IF NOT EXISTS fade_quotes(id INTEGER PRIMARY KEY, ticker TEXT, price REAL, qty INTEGER,"
+               " placed REAL, status TEXT, name TEXT, close TEXT, category TEXT)")
+    now = t.timestamp()
+    open_q = db.execute("SELECT id, ticker, price, qty, placed, name, close, category FROM fade_quotes"
+                        " WHERE status='resting'").fetchall()
+    if open_q:
+        trs = trades_since(min(q[4] for q in open_q), t)
+        for qid, tk, yes_ask, qty, placed, name, close, cat in open_q:
+            # our NO bid at (1 - yes_ask) is a YES offer at yes_ask: filled when YES buyers trade at or above it
+            hits = [x for x in trs.get(tk, []) if x[0] >= placed and x[3] == "yes" and x[1] >= yes_ask - 1e-9]
+            through = any(x[1] > yes_ask + 1e-9 for x in hits)
+            filled = qty if through else min(qty, sum(x[2] for x in hits))
+            if filled >= 1:
+                k.open_position(db, "fade_maker", f"{tk}:fq{qid}",
+                                [dict(ticker=tk, side="no", price=round(1 - yes_ask, 4), qty=int(filled), close=close,
+                                      name=name, category=cat)], t,
+                                f"long-shot fade: NO bid filled at {(1 - yes_ask) * 100:.0f}c", rate=k.CFG["maker_fee"])
+            db.execute("UPDATE fade_quotes SET status=? WHERE id=?", ("filled" if filled >= 1 else "expired", qid))
+    held = {r[0].split(":")[0] for r in db.execute("SELECT key FROM positions WHERE strategy='fade_maker'"
+                                                   " AND status='open'")} if _has_key_col(db) else set()
+    done = 0
+    for m in markets:
+        if done >= FADE["max_markets"]:
+            break
+        if m["category"].startswith("Sports") or m["ticker"] in held:
+            continue
+        if not (FADE["min_price"] <= m["yask"] <= FADE["max_price"]) or m["ybid"] <= 0:
+            continue
+        if not lip_safe(m["ticker"], m["close"], t) or k.days_until(m["close"], t) < FADE["min_days"]:
+            continue
+        offer = round(m["yask"] - FADE["improve"], 2)      # 1c inside the current YES ask
+        if offer <= m["ybid"] + 1e-9:
+            continue
+        db.execute("INSERT INTO fade_quotes(ticker, price, qty, placed, status, name, close, category)"
+                   " VALUES(?,?,?,?,'resting',?,?,?)", (m["ticker"], offer, FADE["qty"], now, m["name"], m["close"],
+                                                        m["category"]))
+        done += 1
+    db.execute("DELETE FROM fade_quotes WHERE status<>'resting' AND placed < ?", (now - 3 * 86400,))
+    db.execute("INSERT OR REPLACE INTO meta VALUES('fade_diag', ?)", (json.dumps({"ts": t.isoformat(), "posted": done}),))
+
+
+def _has_key_col(db):
+    return "key" in [r[1] for r in db.execute("PRAGMA table_info(positions)")]
+
+
 def run_all(db, markets, t, alerts):
     _forecasts.clear()
     _spot.clear()
@@ -1393,7 +1446,7 @@ def run_all(db, markets, t, alerts):
     _books = None
     _obs.clear()
     _ens.clear()
-    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav, scan_mm, scan_lip):
+    for fn in (scan_virtual, scan_game_model, scan_weather_ens, scan_book, scan_weather, scan_weather_now, scan_crypto, scan_fade_fav, scan_fade_fav_markets, scan_books, scan_families, scan_whales, scan_calib, scan_back_fav, scan_late_fav, scan_mm, scan_lip, scan_fade_maker):
         try:
             fn(db, markets, t)
         except Exception as e:
