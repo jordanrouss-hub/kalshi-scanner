@@ -270,7 +270,9 @@ def has_open(db, strategy, key):
 DISABLED = {"news_follow","news_fade","thin","thin_follow","whale","fade_fav","fade_fav_mkts","longshot","back_fav",
             # Dec 8 cull: lost money on enough trades to call it
             "book_imb","mm","weather_ens","weather","weather_now","calib_edge","game_model","families",
-            "virtual_elo","late_fav","vs_books"}
+            "virtual_elo","late_fav","vs_books",
+            # Dec 20: the Bitcoin model went negative over ~1,800 trades
+            "crypto"}
 
 
 def open_position(db, strategy, key, legs, t, note="", locked=None, rate=None):
