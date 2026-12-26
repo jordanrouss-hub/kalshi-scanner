@@ -1,0 +1,21 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Kalshi in-play study</title>
+<style>
+body { margin:0; font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:#1f2328; background:#f6f8fa; }
+main { max-width:1000px; margin:0 auto; padding:20px 14px 60px; } h1 { font-size:22px; margin:0 0 4px; }
+.muted { color:#656d76; font-size:12px; } a { color:#0969da; }
+.scroll { overflow-x:auto; background:#fff; border:1px solid #d8dee4; border-radius:10px; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+th, td { text-align:left; padding:7px 10px; border-bottom:1px solid #d8dee4; white-space:nowrap; }
+th { font-size:12px; color:#656d76; background:#fafbfc; } tr:last-child td { border-bottom:0; }
+</style></head><body><main>
+<h1>In-play study: how fast do game prices react?</h1>
+<div class="muted">497 finished games, 14047 big plays. Updated Dec 26, 2026 13:13 UTC.
+<a href="./">Back to portfolio</a></div>
+<p>For every play that swung ESPN's win probability 5+ points, how long until Kalshi's winner market moved
+half as much in the same direction? <b>Moved first</b> = the price had already moved before the play's clock time
+(someone saw it faster than the stadium clock record). <b>30s+</b> = slow enough that a bot reading a free live
+feed might get there first. <b>Burst trading</b> = share of trades that came 3+ in the same second, a sign of bots.</p>
+<div class="scroll"><table><tr><th>League</th><th>Games</th><th>Plays measured</th><th>Median reaction</th>
+<th>Moved first</th><th>30s+</th><th>Burst trading</th><th>No clear move</th></tr><tr><td>college-football</td><td>1</td><td>21</td><td><b>5s</b></td><td>33%</td><td>14%</td><td>73%</td><td>2</td></tr><tr><td>mens-college-basketball</td><td>335</td><td>7879</td><td><b>-0s</b></td><td>51%</td><td>17%</td><td>75%</td><td>1146</td></tr><tr><td>nba</td><td>116</td><td>3465</td><td><b>-1s</b></td><td>54%</td><td>13%</td><td>78%</td><td>742</td></tr><tr><td>nfl</td><td>45</td><td>445</td><td><b>6s</b></td><td>22%</td><td>9%</td><td>80%</td><td>347</td></tr></table></div>
+</main></body></html>
