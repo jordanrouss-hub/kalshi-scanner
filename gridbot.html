@@ -1,0 +1,30 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Grid bot (paper)</title>
+<style>
+body { margin:0; font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:#1f2328; background:#f6f8fa; }
+main { max-width:900px; margin:0 auto; padding:20px 14px 60px; } h1 { font-size:22px; margin:0 0 4px; }
+.muted { color:#656d76; font-size:12px; } a { color:#0969da; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0; }
+.card { background:#fff; border:1px solid #d8dee4; border-radius:10px; padding:12px; } .v { font-size:22px; font-weight:600; }
+.scroll { overflow-x:auto; background:#fff; border:1px solid #d8dee4; border-radius:10px; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+th, td { text-align:left; padding:7px 10px; border-bottom:1px solid #d8dee4; white-space:nowrap; }
+th { font-size:12px; color:#656d76; background:#fafbfc; } tr:last-child td { border-bottom:0; }
+.pos { color:#1a7f37; font-weight:600; } .neg { color:#cf222e; }
+</style></head><body><main>
+<h1>Grid bot on Coinbase (paper $10,000)</h1>
+<div class="muted">Live Coinbase prices, real small-account fees. Running 55.2 hours.
+Updated Dec 09, 05:08 UTC. <a href="./">Back to portfolio</a></div>
+<div class="cards">
+<div class="card"><div class="muted">Grid bot value</div><div class="v">$9,942.98</div>
+<div class="neg">-0.57%</div></div>
+<div class="card"><div class="muted">Just buying and holding</div><div class="v">$9,853.08</div>
+<div class="neg">-1.47%</div></div>
+<div class="card"><div class="muted">Grid vs holding</div><div class="v pos">$+89.90</div></div>
+</div>
+<p>Each coin gets a third of the $10,000, tested separately at a 1% and a 2% step between grid levels. A grid only beats
+holding when prices bounce up and down without trending; the "price left the grid" column shows when a trend has
+pushed it out of range (all cash after a big rise, all coin after a big drop).</p>
+<div class="scroll"><table><tr><th>Coin</th><th>Step</th><th>Value</th><th>Grid</th><th>Hold</th><th>Grid vs hold</th>
+<th>Round trips</th><th>Fees paid</th><th>In range</th></tr><tr><td>BTC</td><td>1%</td><td>$3,362.10</td><td class="pos">+0.86%</td><td>+1.48%</td><td class="neg">$-20.52</td><td>22</td><td>$45.45</td><td>yes</td></tr><tr><td>BTC</td><td>2%</td><td>$3,366.88</td><td class="pos">+1.01%</td><td>+1.48%</td><td class="neg">$-15.74</td><td>5</td><td>$17.58</td><td>yes</td></tr><tr><td>ETH</td><td>1%</td><td>$3,307.32</td><td class="neg">-0.78%</td><td>-1.94%</td><td class="pos">$+38.61</td><td>18</td><td>$41.97</td><td>yes</td></tr><tr><td>ETH</td><td>2%</td><td>$3,311.43</td><td class="neg">-0.66%</td><td>-1.94%</td><td class="pos">$+42.72</td><td>4</td><td>$17.57</td><td>yes</td></tr><tr><td>SOL</td><td>1%</td><td>$3,264.30</td><td class="neg">-2.07%</td><td>-3.95%</td><td class="pos">$+62.57</td><td>20</td><td>$45.97</td><td>yes</td></tr><tr><td>SOL</td><td>2%</td><td>$3,273.91</td><td class="neg">-1.78%</td><td>-3.95%</td><td class="pos">$+72.18</td><td>4</td><td>$18.39</td><td>yes</td></tr></table></div>
+</main></body></html>
